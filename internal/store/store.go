@@ -190,7 +190,10 @@ type TrackRepo interface {
 	// RecordMatchCheck, AnswerMatchCheck and VariantConfirmed keep the
 	// questions put about sources and their answers (see matchchecks.go).
 	RecordMatchCheck(ctx context.Context, check *MatchCheck) error
-	AnswerMatchCheck(ctx context.Context, trackID, variantID uuid.UUID, correct bool) error
+	AnswerMatchCheck(ctx context.Context, trackID, variantID, userID uuid.UUID, correct bool) error
+	AssignmentsBy(ctx context.Context, userID uuid.UUID) ([]Assignment, error)
+	ResetAssignment(ctx context.Context, trackID, variantID uuid.UUID) error
+	TracksChecked(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 	VariantConfirmed(ctx context.Context, variantID uuid.UUID) (bool, error)
 	// RecordArtistAlias and ArtistAliasesFor keep how platforms credit artists
 	// under other names (see aliases.go).
@@ -558,6 +561,7 @@ var migrations = []migration{
 	{version: 29, name: "unverified matches", apply: addUnverifiedMatches},
 	{version: 30, name: "match checks", apply: addMatchChecks},
 	{version: 31, name: "artist aliases", apply: addArtistAliases},
+	{version: 32, name: "match check users", apply: addMatchCheckUsers},
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with

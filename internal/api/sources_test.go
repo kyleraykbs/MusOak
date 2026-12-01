@@ -737,3 +737,62 @@ func TestALooseMatchIsConfirmedOrTurnedDown(t *testing.T) {
 		t.Fatalf("an answer without one = %d, want 400", rec.Code)
 	}
 }
+
+// The songs a person settled are theirs to see and undo: a pick or a yes lists
+// the song, Reset puts the warning back (the source still plays), and the song
+// says it has been in question so a menu can offer to choose again.
+func TestSettledSourcesAreListedAndCanBeReset(t *testing.T) {
+	c := newHTTPTestServer(t, nil)
+	c.providers.Register(&capsStubProvider{name: "ytmusic", caps: provider.Caps{Search: true, Download: true}})
+	token := c.register("kyle", "hunter2hunter2")
+	ctx := context.Background()
+	track := seedTracks(t, c, "Up on the House Top")[0]
+
+	rec := c.do(http.MethodPost, "/api/v1/tracks/"+track.ID.String()+"/sources", token, map[string]any{
+		"provider": "ytmusic", "providerTrackId": "yt-janse", "title": "Up On the House Top", "artists": []string{"boyjohn"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attach = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = c.do(http.MethodGet, "/api/v1/me/assignments", token, nil)
+	var listed struct {
+		Assignments []assignmentResponse `json:"assignments"`
+	}
+	c.decode(rec, &listed)
+	if len(listed.Assignments) != 1 || listed.Assignments[0].Reason != "picked" || listed.Assignments[0].Track.ID != track.ID.String() {
+		t.Fatalf("assignments = %+v", listed.Assignments)
+	}
+	if !listed.Assignments[0].Track.Checked {
+		t.Fatal("a song whose source was picked does not say it was in question")
+	}
+	variantID := listed.Assignments[0].VariantID
+
+	// Somebody else sees none of it.
+	other := c.register("sam", "hunter2hunter2")
+	rec = c.do(http.MethodGet, "/api/v1/me/assignments", other, nil)
+	c.decode(rec, &listed)
+	if len(listed.Assignments) != 0 {
+		t.Fatalf("another account sees %+v", listed.Assignments)
+	}
+
+	rec = c.do(http.MethodPost, "/api/v1/tracks/"+track.ID.String()+"/reset", token, map[string]any{"variantId": variantID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset = %d: %s", rec.Code, rec.Body.String())
+	}
+	var reset trackResponse
+	c.decode(rec, &reset)
+	if !reset.Unverified || reset.UnverifiedVariantID != variantID {
+		t.Fatalf("after reset = %+v, want the warning back on that source", reset)
+	}
+	if variants, _ := c.store.VariantsForTrack(ctx, track.ID); len(variants) != 1 {
+		t.Fatalf("reset took the source away: %+v", variants)
+	}
+	rec = c.do(http.MethodGet, "/api/v1/me/assignments", token, nil)
+	c.decode(rec, &listed)
+	if len(listed.Assignments) != 0 {
+		t.Fatalf("a reset song is still listed: %+v", listed.Assignments)
+	}
+	if rec := c.do(http.MethodPost, "/api/v1/tracks/"+track.ID.String()+"/reset", token, map[string]any{"variantId": variantID}); rec.Code != http.StatusNotFound {
+		t.Fatalf("resetting again = %d, want 404", rec.Code)
+	}
+}

@@ -34,6 +34,10 @@ type trackResponse struct {
 	// source, for a client to play a clip of.
 	Unverified          bool   `json:"unverified,omitempty"`
 	UnverifiedVariantID string `json:"unverifiedVariantId,omitempty"`
+	// Checked says the song's source has been in question at some point - a
+	// loose match, a length that disagreed, one picked by hand - so a client
+	// offers to choose it again even once the warning is gone.
+	Checked bool `json:"checked,omitempty"`
 }
 
 // variantResponse is one provider's rendition of a track, with its download
@@ -76,7 +80,11 @@ func (s *Server) buildTrack(ctx context.Context, track store.Track) (trackRespon
 			artwork = url
 		}
 	}
-	return trackResponseFor(track, artists, albums, artwork), nil
+	out := trackResponseFor(track, artists, albums, artwork)
+	if checked, err := s.store.TracksChecked(ctx, []uuid.UUID{track.ID}); err == nil {
+		out.Checked = checked[track.ID] || out.Unverified
+	}
+	return out, nil
 }
 
 // buildTracks fills in the artists, albums and artwork of a whole listing in a
@@ -95,10 +103,16 @@ func (s *Server) buildTracks(ctx context.Context, tracks []store.Track) ([]track
 	if err != nil {
 		return nil, err
 	}
+	checked, err := s.store.TracksChecked(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]trackResponse, 0, len(tracks))
 	for i := range tracks {
 		track := tracks[i]
-		out = append(out, trackResponseFor(track, artists[track.ID], albums[track.ID], track.ArtworkURL))
+		response := trackResponseFor(track, artists[track.ID], albums[track.ID], track.ArtworkURL)
+		response.Checked = checked[track.ID] || response.Unverified
+		out = append(out, response)
 	}
 	return out, nil
 }
@@ -394,7 +408,8 @@ type sourceAttachRequest struct {
 // library. An unregistered provider or an incomplete body is a 400, an
 // unknown track a 404, and a guest a 401.
 func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireUser(w, r); !ok {
+	user, ok := s.requireUser(w, r)
+	if !ok {
 		return
 	}
 	id, ok := trackIDFromPath(w, r)
@@ -440,7 +455,7 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		s.matcher.LearnFromPick(r.Context(), id, picked)
 		correct := true
 		if err := s.store.RecordMatchCheck(r.Context(), &store.MatchCheck{
-			TrackID: id, VariantID: picked.ID, Reason: store.CheckPicked, Correct: &correct,
+			TrackID: id, VariantID: picked.ID, UserID: user.ID, Reason: store.CheckPicked, Correct: &correct,
 		}); err != nil {
 			s.logger.Warn("could not record a picked source", "track", id, "error", err)
 		}
@@ -493,6 +508,103 @@ func (s *Server) rejectLooseMatch(ctx context.Context, trackID, variantID uuid.U
 	return nil
 }
 
+// assignmentResponse is one song whose source the caller settled.
+type assignmentResponse struct {
+	Track trackResponse `json:"track"`
+	// The source they settled on.
+	VariantID     string   `json:"variantId"`
+	Provider      string   `json:"provider"`
+	SourceTitle   string   `json:"sourceTitle"`
+	SourceArtists []string `json:"sourceArtists"`
+	// Reason is "picked" for a source chosen by hand, "confirmed" for a match
+	// they said was right.
+	Reason     string    `json:"reason"`
+	AnsweredAt time.Time `json:"answeredAt"`
+}
+
+// handleMyAssignments lists the songs whose source the caller settled and that
+// still play from it.
+func (s *Server) handleMyAssignments(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireUser(w, r)
+	if !ok {
+		return
+	}
+	assignments, err := s.store.AssignmentsBy(r.Context(), user.ID)
+	if err != nil {
+		writeStoreError(w, err, "not found")
+		return
+	}
+	out := make([]assignmentResponse, 0, len(assignments))
+	for _, assignment := range assignments {
+		track, err := s.store.Track(r.Context(), assignment.TrackID)
+		if err != nil {
+			continue
+		}
+		variant, err := s.store.Variant(r.Context(), assignment.VariantID)
+		if err != nil {
+			continue
+		}
+		response, err := s.buildTrack(r.Context(), *track)
+		if err != nil {
+			continue
+		}
+		reason := "confirmed"
+		if assignment.Reason == store.CheckPicked {
+			reason = "picked"
+		}
+		artists := variant.Artists
+		if artists == nil {
+			artists = []string{}
+		}
+		out = append(out, assignmentResponse{
+			Track: response, VariantID: variant.ID.String(), Provider: variant.Provider,
+			SourceTitle: variant.Title, SourceArtists: artists, Reason: reason, AnsweredAt: assignment.AnsweredAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"assignments": out})
+}
+
+type resetRequest struct {
+	VariantID string `json:"variantId"`
+}
+
+// handleTrackReset undoes a settled source: the song keeps playing from it,
+// with the warning back, and asks again.
+func (s *Server) handleTrackReset(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	id, ok := trackIDFromPath(w, r)
+	if !ok {
+		return
+	}
+	var req resetRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	variantID, err := uuid.Parse(strings.TrimSpace(req.VariantID))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "variantId is required")
+		return
+	}
+	if err := s.store.ResetAssignment(r.Context(), id, variantID); err != nil {
+		writeStoreError(w, err, "nothing settled for that song and source")
+		return
+	}
+	s.rooms.TrackChanged(id, true, false)
+	track, err := s.store.Track(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err, "track not found")
+		return
+	}
+	response, err := s.buildTrack(r.Context(), *track)
+	if err != nil {
+		writeStoreError(w, err, "track not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 type verifyRequest struct {
 	// Correct is the answer to "is this the right song?".
 	Correct *bool `json:"correct"`
@@ -502,7 +614,8 @@ type verifyRequest struct {
 // takes the warning away; no takes the source away, and the song is back to
 // having nothing to play until somebody finds it one.
 func (s *Server) handleTrackVerify(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireUser(w, r); !ok {
+	user, ok := s.requireUser(w, r)
+	if !ok {
 		return
 	}
 	id, ok := trackIDFromPath(w, r)
@@ -525,7 +638,7 @@ func (s *Server) handleTrackVerify(w http.ResponseWriter, r *http.Request) {
 	if track.Unverified() {
 		// The answer is kept against the question, for the length check and
 		// for tuning the matcher.
-		if err := s.store.AnswerMatchCheck(r.Context(), id, track.UnverifiedVariant, *req.Correct); err != nil {
+		if err := s.store.AnswerMatchCheck(r.Context(), id, track.UnverifiedVariant, user.ID, *req.Correct); err != nil {
 			s.logger.Warn("could not record a match answer", "track", id, "error", err)
 		}
 		if *req.Correct {

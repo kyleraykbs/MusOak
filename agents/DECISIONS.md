@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-01 People can see and undo the sources they settled
+- Decision: `match_checks.user_id` (migration 32) records who picked a source
+  or answered a match. `GET /me/assignments` lists the caller's settled songs
+  still playing from that source; `POST /tracks/{id}/reset {variantId}` reopens
+  the answers and marks the track unverified with that source (it still plays),
+  and rooms hear `track_updated`. Track responses carry `checked` - the song's
+  source was ever in question - so a client can offer to choose it again.
+- Why: Kyle asked for a menu item to reassign a song that had a warning even
+  after it was answered, and a place (Manage) to see assignments with Edit and
+  Reset ("reset to drop your assignment and put the warning back").
+- Reversible: yes.
+
 ## 2026-12-01 Numbers in titles break ties; they never decide a match
 - Decision: `numbersBonus` compares the digit-bearing words of the song's core
   title with a candidate's ("71", "14c", "1007", "2") and adds

@@ -1430,6 +1430,67 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/tracks/{trackId}/reset:
+    post:
+      tags: [library]
+      summary: Undo a source you settled, and put the warning back
+      description: |
+        The answers that settled this song on this source (a source picked by
+        hand, or a match confirmed) become open questions again, and the track
+        is `unverified` with that source, which still plays. Rooms hear
+        `track_updated`. 404 when nothing settled the song on that source.
+      operationId: resetTrackSource
+      parameters: [{ $ref: "#/components/parameters/TrackID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variantId]
+              properties:
+                variantId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The track, unverified again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Track" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/me/assignments:
+    get:
+      tags: [auth]
+      summary: The songs whose source you settled
+      description: |
+        Every song whose source the caller picked by hand (`picked`) or said
+        a match was right for (`confirmed`), and that still plays from it,
+        newest first.
+      operationId: myAssignments
+      responses:
+        "200":
+          description: The assignments.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        track: { $ref: "#/components/schemas/Track" }
+                        variantId: { type: string, format: uuid }
+                        provider: { type: string }
+                        sourceTitle: { type: string }
+                        sourceArtists: { type: array, items: { type: string } }
+                        reason: { type: string, enum: [picked, confirmed] }
+                        answeredAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/tracks/{trackId}/sources:
     get:
       tags: [library]
@@ -2918,6 +2979,12 @@ components:
           type: string
           format: uuid
           description: That source, for a client to play a clip of.
+        checked:
+          type: boolean
+          description: |
+            The song's source has been in question at some point (a loose match,
+            a length that disagreed, one picked by hand): a client offers to
+            choose it again even once the warning is gone.
 
     Variant:
       type: object

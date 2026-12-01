@@ -629,7 +629,7 @@ func TestMatchChecksKeepQuestionsAndAnswers(t *testing.T) {
 	if ok, err := db.VariantConfirmed(ctx, variant); err != nil || ok {
 		t.Fatalf("confirmed before any answer: %v %v", ok, err)
 	}
-	if err := db.AnswerMatchCheck(ctx, track.ID, variant, true); err != nil {
+	if err := db.AnswerMatchCheck(ctx, track.ID, variant, uuid.Nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := db.VariantConfirmed(ctx, variant); !ok {
@@ -641,7 +641,7 @@ func TestMatchChecksKeepQuestionsAndAnswers(t *testing.T) {
 	}
 	// An answer with no open question is kept on its own.
 	other := uuid.New()
-	if err := db.AnswerMatchCheck(ctx, track.ID, other, false); err != nil {
+	if err := db.AnswerMatchCheck(ctx, track.ID, other, uuid.Nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if checks, _ := db.MatchChecks(ctx, 10); len(checks) != 2 || *checks[0].Correct {
