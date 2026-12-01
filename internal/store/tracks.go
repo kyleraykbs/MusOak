@@ -155,7 +155,7 @@ func (d *DB) TrackByISRC(ctx context.Context, isrc string) (*Track, error) {
 		return nil, ErrNotFound
 	}
 	row := d.db.QueryRowContext(ctx, `
-		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url
+		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url, t.unverified_variant
 		FROM tracks t
 		JOIN variants v ON v.track_id = t.id
 		WHERE v.isrc = ?
@@ -176,7 +176,7 @@ func (d *DB) CandidateTracks(ctx context.Context, durationMs, toleranceMs int64,
 	// function cannot, and with tracks_created the ORDER BY is read from the
 	// index rather than sorting the whole table into a temporary one.
 	rows, err := d.db.QueryContext(ctx, `
-		SELECT id, title, duration_ms, created_at, artwork_url FROM tracks
+		SELECT id, title, duration_ms, created_at, artwork_url, unverified_variant FROM tracks
 		WHERE ? <= 0 OR duration_ms = 0 OR duration_ms BETWEEN ? AND ?
 		ORDER BY created_at DESC
 		LIMIT ?`, durationMs, durationMs-toleranceMs, durationMs+toleranceMs, limit)
@@ -220,20 +220,27 @@ const defaultCandidateLimit = 500
 
 // trackColumns is the column list every track query shares; scanning reads
 // artwork along with the rest.
-const trackColumns = `id, title, duration_ms, created_at, artwork_url`
+const trackColumns = `id, title, duration_ms, created_at, artwork_url, unverified_variant`
 
 func scanTrack(row rowScanner) (*Track, error) {
 	var (
-		t       Track
-		id      string
-		created int64
+		t          Track
+		id         string
+		created    int64
+		unverified string
 	)
-	if err := row.Scan(&id, &t.Title, &t.DurationMs, &created, &t.ArtworkURL); err != nil {
+	if err := row.Scan(&id, &t.Title, &t.DurationMs, &created, &t.ArtworkURL, &unverified); err != nil {
 		return nil, mapErr(err)
 	}
 	var err error
 	if t.ID, err = parseUUID(id); err != nil {
 		return nil, err
+	}
+	if unverified != "" {
+		// A value that is not an id is a mark nobody can act on: read as none.
+		if parsed, parseErr := uuid.Parse(unverified); parseErr == nil {
+			t.UnverifiedVariant = parsed
+		}
 	}
 	t.CreatedAt = time.UnixMilli(created).UTC()
 	return &t, nil
@@ -563,4 +570,53 @@ func rowsAffectedOrNotFound(res sql.Result) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetTrackUnverified marks (or, with uuid.Nil, clears) the loose match on a
+// track.
+func (d *DB) SetTrackUnverified(ctx context.Context, trackID, variantID uuid.UUID) error {
+	value := ""
+	if variantID != uuid.Nil {
+		value = variantID.String()
+	}
+	res, err := d.db.ExecContext(ctx, `UPDATE tracks SET unverified_variant = ? WHERE id = ?`, value, trackID.String())
+	if err != nil {
+		return mapErr(err)
+	}
+	return rowsAffectedOrNotFound(res)
+}
+
+// RejectUnverified removes the loosely matched rendition from a track and
+// clears the mark, in one transaction. The variant's file record goes with it;
+// the file itself is the caller's to remove, since the store does not own the
+// disk.
+func (d *DB) RejectUnverified(ctx context.Context, trackID uuid.UUID) (uuid.UUID, error) {
+	var rejected uuid.UUID
+	err := d.withTx(ctx, func(tx *sql.Tx) error {
+		var value string
+		if err := tx.QueryRowContext(ctx, `SELECT unverified_variant FROM tracks WHERE id = ?`, trackID.String()).Scan(&value); err != nil {
+			return mapErr(err)
+		}
+		if value == "" {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tracks SET unverified_variant = '' WHERE id = ?`, trackID.String()); err != nil {
+			return mapErr(err)
+		}
+		parsed, err := uuid.Parse(value)
+		if err != nil {
+			return nil
+		}
+		// Only a rendition that is still this track's: a merge or a later
+		// pick may have moved it, and then it is not this mark's to delete.
+		res, err := tx.ExecContext(ctx, `DELETE FROM variants WHERE id = ? AND track_id = ?`, value, trackID.String())
+		if err != nil {
+			return mapErr(err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			rejected = parsed
+		}
+		return nil
+	})
+	return rejected, err
 }

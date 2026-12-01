@@ -1398,6 +1398,38 @@ paths:
                     items: { $ref: "#/components/schemas/Upload" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/tracks/{trackId}/verify:
+    post:
+      tags: [library]
+      summary: Say whether a loosely matched source is the right song
+      description: |
+        `correct: true` keeps the source and clears `unverified`.
+        `correct: false` removes that source (and its file); the song then has
+        nothing to play until somebody picks one with
+        `POST /tracks/{trackId}/sources`. Rooms holding the song hear a
+        `track_updated` event either way. A track that is not unverified is
+        answered as it is.
+      operationId: verifyTrack
+      parameters: [{ $ref: "#/components/parameters/TrackID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [correct]
+              properties:
+                correct: { type: boolean }
+      responses:
+        "200":
+          description: The track after the answer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Track" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/tracks/{trackId}/sources:
     get:
       tags: [library]
@@ -2876,6 +2908,16 @@ components:
         artworkUrl:
           type: string
           description: Path on this server for the cover, absent when none is known.
+        unverified:
+          type: boolean
+          description: |
+            The song's source came from a loose match - the title, credits or
+            length did not agree closely enough to be sure - and nobody has
+            confirmed it. Answer with `POST /tracks/{trackId}/verify`.
+        unverifiedVariantId:
+          type: string
+          format: uuid
+          description: That source, for a client to play a clip of.
 
     Variant:
       type: object
@@ -3372,6 +3414,34 @@ components:
           allOf:
             - $ref: "#/components/schemas/Playlist"
           description: The new playlist, once the job is done.
+        review:
+          type: array
+          description: |
+            Every song the import could not settle so far, in the order found:
+            `missing` (nothing to play was found; `suggestion` may name a
+            rendition already in the library that a person can confirm) or
+            `unsure` (a loose match is attached and is to be checked). A client
+            asks somebody to go through them once the import is done.
+          items:
+            type: object
+            required: [trackId, title, problem]
+            properties:
+              trackId: { type: string, format: uuid }
+              position: { type: integer }
+              title: { type: string }
+              artists: { type: array, items: { type: string } }
+              durationMs: { type: integer, format: int64 }
+              problem: { type: string, enum: [missing, unsure] }
+              suggestion:
+                type: object
+                properties:
+                  variantId: { type: string, format: uuid }
+                  provider: { type: string }
+                  providerTrackId: { type: string }
+                  title: { type: string }
+                  artists: { type: array, items: { type: string } }
+                  album: { type: string }
+                  durationMs: { type: integer, format: int64 }
         error:
           type: string
           description: Why it failed, when it did.

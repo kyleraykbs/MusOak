@@ -155,6 +155,10 @@ type QueueItem struct {
 	// response carries: the row shows them under the title, which the ids
 	// alone cannot do.
 	Artists []string `json:"artists,omitempty"`
+	// Unverified says the song's source is a loose match nobody has confirmed;
+	// its row carries a warning, and whoever queued it or leads the room is
+	// asked whether it is right.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // playback is the room's current song and where the server says it is. The
@@ -1255,6 +1259,59 @@ func (m *Manager) queueItemLocked(memberID string, src queueSource) QueueItem {
 		ArtworkURL: src.artwork,
 		ArtistIDs:  src.artistIDs,
 		Artists:    src.artistNames,
+		Unverified: src.track.Unverified(),
+	}
+}
+
+// TrackChanged is the library telling the rooms a song's source was settled:
+// a loose match confirmed or turned down, or a source picked by hand. Every
+// room holding the song updates its rows and says so, so the warning goes
+// from every screen at once and, when the source itself changed, every member
+// playing it loads it again.
+func (m *Manager) TrackChanged(trackID uuid.UUID, unverified, sourceChanged bool) {
+	m.mu.Lock()
+	defer m.unlock()
+	for _, id := range m.roomOrder {
+		room, ok := m.rooms[id]
+		if !ok || room.closed {
+			continue
+		}
+		touched := map[string]bool{}
+		mark := func(item *QueueItem) bool {
+			if item.TrackID != trackID {
+				return false
+			}
+			item.Unverified = unverified
+			touched[item.AddedBy] = true
+			return true
+		}
+		for member := range room.queues {
+			for i := range room.queues[member] {
+				mark(&room.queues[member][i])
+			}
+		}
+		for i := range room.master {
+			mark(&room.master[i])
+		}
+		onNow := room.current != nil && mark(&room.current.item)
+		if len(touched) == 0 {
+			continue
+		}
+		m.publishLocked(room, EventTrackUpdated, map[string]any{
+			"trackId": trackID, "unverified": unverified, "sourceChanged": sourceChanged,
+		})
+		for member := range touched {
+			if _, present := room.members[member]; present {
+				m.publishLocked(room, EventQueueUpdated, queueDataLocked(room, member))
+			}
+		}
+		if onNow {
+			if sourceChanged {
+				// Nobody could play it until now, and some may have said so.
+				room.current.unplayable = nil
+			}
+			m.publishLocked(room, EventPlayback, m.playbackDataLocked(room))
+		}
 	}
 }
 

@@ -38,7 +38,16 @@ type Track struct {
 	// ArtworkURL is where the track's image came from; the API turns it into a
 	// path on this server.
 	ArtworkURL string
+	// UnverifiedVariant is the rendition attached to this track by a loose
+	// match - the title, credits or length did not agree closely enough to be
+	// sure - until somebody has said whether it is the right song. uuid.Nil
+	// when the track's sources were matched strictly or confirmed.
+	UnverifiedVariant uuid.UUID
 }
+
+// Unverified reports whether the track's source is a loose match nobody has
+// confirmed yet.
+func (t Track) Unverified() bool { return t.UnverifiedVariant != uuid.Nil }
 
 // Artist is a canonical artist identity.
 type Artist struct {
@@ -171,6 +180,13 @@ type TrackRepo interface {
 	TrackArtwork(ctx context.Context, id uuid.UUID) (string, error)
 	EnsureArtist(ctx context.Context, name string) (uuid.UUID, error)
 	EnsureAlbum(ctx context.Context, title string, artists []string) (uuid.UUID, error)
+	// SetTrackUnverified marks the rendition a loose match attached to a track
+	// as the one to be checked; uuid.Nil says the track's source is settled.
+	SetTrackUnverified(ctx context.Context, trackID, variantID uuid.UUID) error
+	// RejectUnverified takes a loose match's rendition away from its track,
+	// because somebody said it is not this song, and says which one it was
+	// (uuid.Nil when there was none). Its file record goes with it.
+	RejectUnverified(ctx context.Context, trackID uuid.UUID) (uuid.UUID, error)
 }
 
 // VariantRepo stores provider renditions, unique per (provider, provider id).
@@ -458,6 +474,12 @@ func addReleaseReadAt(ctx context.Context, tx *sql.Tx) error {
 // Unknown is NULL: a file stored before this, or one ffmpeg could not measure,
 // is measured later by the background pass, and played unlevelled until then.
 // addGuestAccounts marks the accounts made for visitors who have not signed up.
+// addUnverifiedMatches records which rendition of a track came from a loose
+// match, so it can be offered for checking and taken away if it is wrong.
+func addUnverifiedMatches(ctx context.Context, tx *sql.Tx) error {
+	return addColumnUnlessPresent(ctx, tx, "tracks", "unverified_variant", "TEXT NOT NULL DEFAULT ''")
+}
+
 func addGuestAccounts(ctx context.Context, tx *sql.Tx) error {
 	return addColumnUnlessPresent(ctx, tx, "users", "guest", "INTEGER NOT NULL DEFAULT 0")
 }
@@ -524,6 +546,7 @@ var migrations = []migration{
 	{version: 26, name: "media loudness", apply: addMediaLoudness},
 	{version: 27, name: "release read stamps", apply: addReleaseReadAt},
 	{version: 28, name: "guest accounts", apply: addGuestAccounts},
+	{version: 29, name: "unverified matches", apply: addUnverifiedMatches},
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with

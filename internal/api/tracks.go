@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -28,6 +29,11 @@ type trackResponse struct {
 	ArtworkURL string    `json:"artworkUrl,omitempty"`
 	Plays      int       `json:"plays"`
 	Rating     float64   `json:"rating"`
+	// Unverified says the song's source came from a loose match nobody has
+	// confirmed: a client shows a warning and asks. UnverifiedVariantID is that
+	// source, for a client to play a clip of.
+	Unverified          bool   `json:"unverified,omitempty"`
+	UnverifiedVariantID string `json:"unverifiedVariantId,omitempty"`
 }
 
 // variantResponse is one provider's rendition of a track, with its download
@@ -107,6 +113,10 @@ func trackResponseFor(track store.Track, artists []store.Artist, albums []store.
 		ArtistIDs:  make([]string, 0, len(artists)),
 		Albums:     make([]string, 0, len(albums)),
 		CreatedAt:  track.CreatedAt,
+	}
+	if track.Unverified() {
+		out.Unverified = true
+		out.UnverifiedVariantID = track.UnverifiedVariant.String()
 	}
 	if artwork != "" {
 		out.ArtworkURL = artworkPath(store.ArtworkTrack, track.ID)
@@ -400,6 +410,12 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "provider, providerTrackId and title are required")
 		return
 	}
+	// A pick settles a loose match either way: the same rendition is a yes,
+	// any other is a no to the one that was guessed.
+	if err := s.settleLooseMatch(r.Context(), id, req.Provider, req.ProviderTrackID); err != nil {
+		writeStoreError(w, err, "track not found")
+		return
+	}
 
 	_, _, err := s.matcher.AttachToTrack(r.Context(), id, req.Provider, provider.Track{
 		ProviderTrackID: req.ProviderTrackID,
@@ -423,5 +439,98 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err, "track not found")
 		return
 	}
+	// The song has a new source: a room playing it, or about to, plays this one.
+	s.rooms.TrackChanged(id, false, true)
 	writeJSON(w, http.StatusOK, map[string]any{"variants": s.buildVariants(r.Context(), variants)})
+}
+
+// settleLooseMatch clears a track's loose match before somebody's own pick is
+// attached: kept when the pick is that same rendition, taken away when it is
+// another.
+func (s *Server) settleLooseMatch(ctx context.Context, trackID uuid.UUID, providerName, providerTrackID string) error {
+	track, err := s.store.Track(ctx, trackID)
+	if err != nil {
+		return err
+	}
+	if !track.Unverified() {
+		return nil
+	}
+	if variant, err := s.store.Variant(ctx, track.UnverifiedVariant); err == nil &&
+		variant.Provider == providerName && variant.ProviderTrackID == providerTrackID {
+		return s.store.SetTrackUnverified(ctx, trackID, uuid.Nil)
+	}
+	return s.rejectLooseMatch(ctx, trackID, track.UnverifiedVariant)
+}
+
+// rejectLooseMatch takes a loose match's rendition off its track, and its file
+// off the disk.
+func (s *Server) rejectLooseMatch(ctx context.Context, trackID, variantID uuid.UUID) error {
+	var path string
+	if file, err := s.store.MediaFile(ctx, variantID); err == nil {
+		path = file.Path
+	}
+	rejected, err := s.store.RejectUnverified(ctx, trackID)
+	if err != nil {
+		return err
+	}
+	if rejected != uuid.Nil && path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.logger.Warn("could not remove a rejected match's file", "variant", rejected, "error", err)
+		}
+	}
+	s.logger.Info("a loose match was turned down", "track", trackID, "variant", rejected)
+	return nil
+}
+
+type verifyRequest struct {
+	// Correct is the answer to "is this the right song?".
+	Correct *bool `json:"correct"`
+}
+
+// handleTrackVerify answers a loose match's question. Yes keeps the source and
+// takes the warning away; no takes the source away, and the song is back to
+// having nothing to play until somebody finds it one.
+func (s *Server) handleTrackVerify(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	id, ok := trackIDFromPath(w, r)
+	if !ok {
+		return
+	}
+	var req verifyRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Correct == nil {
+		writeError(w, http.StatusBadRequest, "correct is required")
+		return
+	}
+	track, err := s.store.Track(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err, "track not found")
+		return
+	}
+	if track.Unverified() {
+		if *req.Correct {
+			err = s.store.SetTrackUnverified(r.Context(), id, uuid.Nil)
+		} else {
+			err = s.rejectLooseMatch(r.Context(), id, track.UnverifiedVariant)
+		}
+		if err != nil {
+			writeStoreError(w, err, "track not found")
+			return
+		}
+		s.rooms.TrackChanged(id, false, !*req.Correct)
+		if track, err = s.store.Track(r.Context(), id); err != nil {
+			writeStoreError(w, err, "track not found")
+			return
+		}
+	}
+	response, err := s.buildTrack(r.Context(), *track)
+	if err != nil {
+		writeStoreError(w, err, "track not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }

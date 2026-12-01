@@ -620,7 +620,7 @@ func (m *Matcher) matchRest(ctx context.Context, trackID uuid.UUID) {
 		if known[p.Name()] || !p.Capabilities().Download {
 			continue
 		}
-		best, score := m.searchFor(ctx, p, want, query, trackID)
+		best, score, _ := m.searchFor(ctx, p, want, query, trackID)
 		if best == nil || score < m.threshold {
 			m.logger.Debug("match: no background candidate above threshold",
 				"provider", p.Name(), "track", trackID, "score", score)
@@ -638,14 +638,18 @@ func (m *Matcher) matchRest(ctx context.Context, trackID uuid.UUID) {
 
 // searchFor asks one provider for a recording and returns its best candidate,
 // with the title alone as the second half of the search.
-func (m *Matcher) searchFor(ctx context.Context, p provider.Provider, want Candidate, query string, trackID uuid.UUID) (*provider.Track, float64) {
+//
+// Every hit either query turned up is handed back too, with its place in its
+// answer, for the loose look a song gets when nothing here scored well enough.
+func (m *Matcher) searchFor(ctx context.Context, p provider.Provider, want Candidate, query string, trackID uuid.UUID) (*provider.Track, float64, []hitFrom) {
 	searchCtx, cancel := context.WithTimeout(ctx, SearchTimeout)
 	hits, err := p.Search(searchCtx, query, provider.SearchOpts{Limit: resolveLimit})
 	cancel()
 	if err != nil {
 		m.logger.Warn("match: search failed", "provider", p.Name(), "track", trackID, "error", err)
-		return nil, 0
+		return nil, 0, nil
 	}
+	pool := hitsFrom(p, hits)
 	best, bestScore := bestHit(want, hits)
 	if best == nil || bestScore < m.threshold {
 		// One query can miss what another finds. The title alone is the other
@@ -659,12 +663,31 @@ func (m *Matcher) searchFor(ctx context.Context, p provider.Provider, want Candi
 			moreCancel()
 			if moreErr != nil {
 				m.logger.Warn("match: search failed", "provider", p.Name(), "track", trackID, "error", moreErr)
-			} else if better, betterScore := bestHit(want, more); better != nil && betterScore > bestScore {
-				best, bestScore = better, betterScore
+			} else {
+				pool = append(pool, hitsFrom(p, more)...)
+				if better, betterScore := bestHit(want, more); better != nil && betterScore > bestScore {
+					best, bestScore = better, betterScore
+				}
 			}
 		}
 	}
-	return best, bestScore
+	return best, bestScore, pool
+}
+
+// hitFrom is one search hit with the provider that gave it and its place in
+// that provider's answer.
+type hitFrom struct {
+	provider provider.Provider
+	track    provider.Track
+	rank     int
+}
+
+func hitsFrom(p provider.Provider, hits []provider.Track) []hitFrom {
+	out := make([]hitFrom, 0, len(hits))
+	for i, hit := range hits {
+		out = append(out, hitFrom{provider: p, track: hit, rank: i})
+	}
+	return out
 }
 
 // findTrack looks for the canonical track a hit belongs to, or nil.
@@ -865,29 +888,55 @@ func (m *Matcher) Group(ctx context.Context, results []provider.Result) ([]Group
 	return groups, nil
 }
 
+// ResolveResult is what resolving a track came to.
+type ResolveResult struct {
+	Variants []store.Variant
+	// Loose is true when the rendition attached was a loose match: the track
+	// is marked unverified, and somebody is to be asked whether it is right.
+	Loose bool
+	// Suggestion is a loose candidate that could not be attached because its
+	// rendition is already another song in this library. Attaching it would
+	// join the two for good, which is a person's call: it is offered instead.
+	Suggestion *Suggestion
+}
+
+// Suggestion is a rendition somebody could confirm as a track's source.
+type Suggestion struct {
+	Provider  string
+	Track     provider.Track
+	VariantID uuid.UUID
+}
+
 // Resolve makes sure a track has at least one downloadable variant. When all
 // it has is metadata-only renditions (Spotify), a matching rendition is
 // searched for on the downloadable providers and attached.
 func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Variant, error) {
+	result, err := m.ResolveDetail(ctx, trackID)
+	return result.Variants, err
+}
+
+// ResolveDetail is Resolve, saying how the source was found: strictly, by a
+// loose match (see loose.go), or not at all but with a suggestion.
+func (m *Matcher) ResolveDetail(ctx context.Context, trackID uuid.UUID) (ResolveResult, error) {
 	variants, err := m.db.VariantsForTrack(ctx, trackID)
 	if err != nil {
-		return nil, err
+		return ResolveResult{}, err
 	}
 	if hasDownloadable(variants) {
-		return variants, nil
+		return ResolveResult{Variants: variants}, nil
 	}
 
 	track, err := m.db.Track(ctx, trackID)
 	if err != nil {
-		return nil, err
+		return ResolveResult{}, err
 	}
 	artists, err := m.db.TrackArtists(ctx, trackID)
 	if err != nil {
-		return nil, err
+		return ResolveResult{}, err
 	}
 	albums, err := m.db.TrackAlbums(ctx, trackID)
 	if err != nil {
-		return nil, err
+		return ResolveResult{}, err
 	}
 
 	want := Candidate{Title: track.Title, Artists: artistNames(artists), DurationMs: track.DurationMs}
@@ -910,6 +959,8 @@ func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Varia
 	// row - and reporting the second for both sent a reader looking for
 	// duplicate tracks that were never there.
 	found := false
+	// Every hit the strict searches turned up, for the loose look below.
+	var pool []hitFrom
 
 	for _, p := range m.providers.All() {
 		if !p.Capabilities().Download {
@@ -917,7 +968,8 @@ func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Varia
 		}
 		// Searching is slow: it happens without the lock so other matches are
 		// not blocked behind a network round trip.
-		best, bestScore := m.searchFor(ctx, p, want, query, trackID)
+		best, bestScore, hits := m.searchFor(ctx, p, want, query, trackID)
+		pool = append(pool, hits...)
 		if best == nil || bestScore < m.threshold {
 			m.logger.Debug("match: no resolution candidate above threshold",
 				"provider", p.Name(), "track", trackID, "score", bestScore)
@@ -929,24 +981,24 @@ func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Varia
 		// match is not queued behind it.
 		match, err := m.findTrack(ctx, *best)
 		if err != nil {
-			return nil, err
+			return ResolveResult{}, err
 		}
 
 		m.mu.Lock()
 		current, err := m.db.VariantsForTrack(ctx, trackID)
 		if err != nil {
 			m.mu.Unlock()
-			return nil, err
+			return ResolveResult{}, err
 		}
 		if hasDownloadable(current) {
 			// Somebody else resolved it while we were searching.
 			m.mu.Unlock()
-			return current, nil
+			return ResolveResult{Variants: current}, nil
 		}
 		other, _, attachErr := m.attachFound(ctx, p.Name(), *best, match)
 		m.mu.Unlock()
 		if attachErr != nil {
-			return nil, attachErr
+			return ResolveResult{}, attachErr
 		}
 		if other != nil && other.ID != trackID {
 			// The rendition is already a variant of another canonical track:
@@ -967,10 +1019,20 @@ func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Varia
 		break
 	}
 
+	result := ResolveResult{}
+	if !found {
+		// Nothing scored well enough to be sure of: the second, looser look.
+		result, err = m.resolveLoose(ctx, trackID, track, want, pool)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+	}
+
 	variants, err = m.db.VariantsForTrack(ctx, trackID)
 	if err != nil {
-		return nil, err
+		return ResolveResult{}, err
 	}
+	result.Variants = variants
 	if !hasDownloadable(variants) {
 		if found {
 			// The rendition that matched is already a variant of another
@@ -988,9 +1050,87 @@ func (m *Matcher) Resolve(ctx context.Context, trackID uuid.UUID) ([]store.Varia
 			m.logger.Info("track still has no source after resolving",
 				"track", trackID, "title", track.Title, "hint", "no provider had a candidate above the match threshold")
 		}
-		return variants, ErrNoPlayableVariant
+		return result, ErrNoPlayableVariant
 	}
-	return variants, nil
+	return result, nil
+}
+
+// resolveLoose is the second look at a song the strict pass could not place.
+// It asks each platform once more, by the song's core title and first credit,
+// scores everything both looks turned up with LooseScore, and attaches the
+// best as unverified - or, when that rendition is already another song here,
+// hands it back as a suggestion rather than joining the two.
+func (m *Matcher) resolveLoose(ctx context.Context, trackID uuid.UUID, track *store.Track, want Candidate, pool []hitFrom) (ResolveResult, error) {
+	core := CoreTitle(track.Title)
+	if core == "" {
+		return ResolveResult{}, nil
+	}
+	query := core
+	if len(want.Artists) > 0 {
+		query = strings.TrimSpace(core + " " + want.Artists[0])
+	}
+	for _, p := range m.providers.All() {
+		if !p.Capabilities().Download || ctx.Err() != nil {
+			continue
+		}
+		searchCtx, cancel := context.WithTimeout(ctx, SearchTimeout)
+		hits, err := p.Search(searchCtx, query, provider.SearchOpts{Limit: resolveLimit})
+		cancel()
+		if err != nil {
+			m.logger.Warn("match: loose search failed", "provider", p.Name(), "track", trackID, "error", err)
+			continue
+		}
+		pool = append(pool, hitsFrom(p, hits)...)
+	}
+
+	// The best candidate that is not already somebody else's song is attached;
+	// the best one overall, if it is somebody else's, is the suggestion.
+	var suggestion *Suggestion
+	for len(pool) > 0 {
+		best, score := bestLooseHit(want, pool)
+		if best == nil {
+			break
+		}
+		existing, err := m.db.VariantByProviderTrack(ctx, best.provider.Name(), best.track.ProviderTrackID)
+		if err == nil && existing.TrackID != trackID {
+			if suggestion == nil {
+				suggestion = &Suggestion{Provider: best.provider.Name(), Track: best.track, VariantID: existing.ID}
+			}
+			pool = withoutHit(pool, best)
+			continue
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return ResolveResult{}, err
+		}
+		_, variant, err := m.attachToTrack(ctx, trackID, best.provider.Name(), best.track)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+		if err := m.db.SetTrackUnverified(ctx, trackID, variant.ID); err != nil {
+			return ResolveResult{}, err
+		}
+		m.logger.Info("matched a rendition loosely; it is to be checked",
+			"track", trackID, "title", track.Title, "provider", best.provider.Name(),
+			"rendition", best.track.Title, "loose_score", score)
+		return ResolveResult{Loose: true}, nil
+	}
+	if suggestion != nil {
+		m.logger.Info("a loose match is already another song here; offering it",
+			"track", trackID, "title", track.Title, "provider", suggestion.Provider, "variant", suggestion.VariantID)
+	}
+	return ResolveResult{Suggestion: suggestion}, nil
+}
+
+// withoutHit is the pool with one hit taken out.
+func withoutHit(pool []hitFrom, gone *hitFrom) []hitFrom {
+	out := make([]hitFrom, 0, len(pool))
+	for i := range pool {
+		if &pool[i] == gone {
+			continue
+		}
+		out = append(out, pool[i])
+	}
+	return out
 }
 
 // bestHit picks the hit most like want and answers with its own score.

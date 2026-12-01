@@ -314,7 +314,31 @@ type PlaylistImportResult struct {
 	// played; the rest are metadata until something can be found for them.
 	Playable int
 	Errors   []ProviderError
+	// Review is every song somebody should look at: the ones nothing could be
+	// found for, and the ones found only by a loose match.
+	Review []ImportReview
 }
+
+// ImportReview is one song an import could not settle by itself.
+type ImportReview struct {
+	TrackID    uuid.UUID
+	Position   int
+	Title      string
+	Artists    []string
+	DurationMs int64
+	// Problem is "missing" (nothing to play was found) or "unsure" (a loose
+	// match is playing and is to be checked).
+	Problem string
+	// Suggestion is a loose candidate for a missing song that is already
+	// another song in the library, for a person to confirm.
+	Suggestion *match.Suggestion
+}
+
+// Import review problems.
+const (
+	ReviewMissing = "missing"
+	ReviewUnsure  = "unsure"
+)
 
 // ImportPlaylist copies a provider's playlist into one of the account's own.
 //
@@ -322,9 +346,13 @@ type PlaylistImportResult struct {
 // second step is the point of the whole thing. A Spotify playlist has no audio
 // here, so its songs are looked for on a provider that does have them - the
 // household ends up with its own playlist of renditions it can play.
+//
+// A song that cannot be settled does not stop the import: it is noted, handed
+// to `review` as it is found (nil for no interest), and the whole list comes
+// back in the result for somebody to go through at the end.
 func (s *Service) ImportPlaylist(
 	ctx context.Context, userID uuid.UUID, providerName, providerPlaylistID, name string,
-	progress func(done, total int),
+	progress func(done, total int), review func(ImportReview),
 ) (*PlaylistImportResult, error) {
 	detail, err := s.providers.Playlist(ctx, providerName, providerPlaylistID)
 	if err != nil {
@@ -346,8 +374,31 @@ func (s *Service) ImportPlaylist(
 			result.Errors = append(result.Errors, ProviderError{Provider: providerName, Error: err.Error()})
 		} else {
 			ids = append(ids, track.ID)
-			if _, err := s.matcher.Resolve(ctx, track.ID); err == nil {
+			resolved, err := s.matcher.ResolveDetail(ctx, track.ID)
+			note := ImportReview{
+				TrackID: track.ID, Position: len(ids) - 1,
+				Title: hit.Title, Artists: hit.Artists, DurationMs: hit.DurationMs,
+			}
+			switch {
+			case err == nil && resolved.Loose:
 				result.Playable++
+				note.Problem = ReviewUnsure
+			case err == nil:
+				result.Playable++
+				// Strictly matched now, but a loose match from an earlier
+				// import that nobody has checked is still a question.
+				if stored, lookupErr := s.db.Track(ctx, track.ID); lookupErr == nil && stored.Unverified() {
+					note.Problem = ReviewUnsure
+				}
+			case errors.Is(err, match.ErrNoPlayableVariant):
+				note.Problem = ReviewMissing
+				note.Suggestion = resolved.Suggestion
+			}
+			if note.Problem != "" {
+				result.Review = append(result.Review, note)
+				if review != nil {
+					review(note)
+				}
 			}
 		}
 		// One track at a time is the only honest measure of this job: each one

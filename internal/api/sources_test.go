@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kyleraykbs/MusOak/internal/provider"
+	"github.com/kyleraykbs/MusOak/internal/rooms"
 	"github.com/kyleraykbs/MusOak/internal/store"
 )
 
@@ -629,5 +630,110 @@ func TestSourceSlotUploadedPicksBestOtherUpload(t *testing.T) {
 	}
 	if sourceFor(t, doc, official.ID.String()).Slot != "" {
 		t.Fatalf("provider reported a slot: %+v", doc.Sources)
+	}
+}
+
+// A loose match is the song's source until somebody answers for it: yes takes
+// the warning away, no takes the source away, and picking a source by hand
+// settles it whichever it was. A room playing the song hears every answer.
+func TestALooseMatchIsConfirmedOrTurnedDown(t *testing.T) {
+	c := newHTTPTestServer(t, nil)
+	c.providers.Register(&capsStubProvider{name: "ytmusic", caps: provider.Caps{Search: true, Download: true}})
+	token := c.register("kyle", "hunter2hunter2")
+	ctx := context.Background()
+
+	loose := func(title, providerTrackID string) (*store.Track, *store.Variant) {
+		track := seedTracks(t, c, title)[0]
+		variant := &store.Variant{TrackID: track.ID, Provider: "ytmusic", ProviderTrackID: providerTrackID, Title: title, Downloadable: true}
+		if err := c.store.CreateVariant(ctx, variant); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.store.SetTrackUnverified(ctx, track.ID, variant.ID); err != nil {
+			t.Fatal(err)
+		}
+		return track, variant
+	}
+	verify := func(trackID uuid.UUID, correct bool) trackResponse {
+		t.Helper()
+		rec := c.do(http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/verify", token, map[string]any{"correct": correct})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("verify = %d: %s", rec.Code, rec.Body.String())
+		}
+		var out trackResponse
+		c.decode(rec, &out)
+		return out
+	}
+
+	// The track says it is to be checked, and which source to check.
+	yes, yesVariant := loose("Holly Jolly", "yt-holly")
+	rec := c.do(http.MethodGet, "/api/v1/tracks/"+yes.ID.String(), token, nil)
+	var shown trackResponse
+	c.decode(rec, &shown)
+	if !shown.Unverified || shown.UnverifiedVariantID != yesVariant.ID.String() {
+		t.Fatalf("track = %+v, want it marked with its loose source", shown)
+	}
+
+	// A room with the song queued hears the answer.
+	room, err := c.rooms.Create("party", "", "", rooms.Member{ID: "kyle", Name: "kyle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.rooms.Enqueue(ctx, room.ID, "kyle", yes.ID); err != nil {
+		t.Fatal(err)
+	}
+	if snap, _ := c.rooms.Get(room.ID); snap.Current == nil || !snap.Current.Item.Unverified {
+		t.Fatalf("the room's row does not carry the warning: %+v", snap.Current)
+	}
+	events, cancel := c.rooms.SubscribeRoom(room.ID)
+	defer cancel()
+
+	if out := verify(yes.ID, true); out.Unverified {
+		t.Fatalf("after yes = %+v, want the warning gone", out)
+	}
+	if variants, _ := c.store.VariantsForTrack(ctx, yes.ID); len(variants) != 1 {
+		t.Fatalf("after yes the song has %d sources, want its one kept", len(variants))
+	}
+	deadline := time.After(3 * time.Second)
+	for heard := false; !heard; {
+		select {
+		case event := <-events:
+			if event.Type == rooms.EventTrackUpdated {
+				heard = true
+			}
+		case <-deadline:
+			t.Fatal("the room never heard the song was confirmed")
+		}
+	}
+	if snap, _ := c.rooms.Get(room.ID); snap.Current == nil || snap.Current.Item.Unverified {
+		t.Fatalf("the room's row still carries the warning: %+v", snap.Current)
+	}
+
+	// No: the source goes with the warning.
+	no, _ := loose("Up on the House Top", "yt-housetop")
+	if out := verify(no.ID, false); out.Unverified {
+		t.Fatalf("after no = %+v", out)
+	}
+	if variants, _ := c.store.VariantsForTrack(ctx, no.ID); len(variants) != 0 {
+		t.Fatalf("after no the song still has %+v", variants)
+	}
+
+	// A pick by hand of some other source turns the guess down too.
+	picked, _ := loose("Donde Esta Santa Claus", "yt-wrong")
+	rec = c.do(http.MethodPost, "/api/v1/tracks/"+picked.ID.String()+"/sources", token, map[string]any{
+		"provider": "ytmusic", "providerTrackId": "yt-right", "title": "Donde Esta Santa Claus",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attach = %d: %s", rec.Code, rec.Body.String())
+	}
+	variants, _ := c.store.VariantsForTrack(ctx, picked.ID)
+	if len(variants) != 1 || variants[0].ProviderTrackID != "yt-right" {
+		t.Fatalf("after a pick the song's sources are %+v, want only the pick", variants)
+	}
+	if stored, _ := c.store.Track(ctx, picked.ID); stored.Unverified() {
+		t.Fatal("a pick by hand left the warning on")
+	}
+
+	if rec := c.do(http.MethodPost, "/api/v1/tracks/"+yes.ID.String()+"/verify", token, map[string]any{}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("an answer without one = %d, want 400", rec.Code)
 	}
 }

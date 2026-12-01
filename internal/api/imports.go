@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kyleraykbs/MusOak/internal/library"
 	"github.com/kyleraykbs/MusOak/internal/store"
 )
 
@@ -38,6 +39,51 @@ type playlistImport struct {
 	playlist *store.Playlist
 	err      string
 	ended    time.Time
+	// review is every song the import could not settle, as it finds them.
+	review []importReviewResponse
+}
+
+// importReviewResponse is one song an import wants somebody to look at.
+type importReviewResponse struct {
+	TrackID    string   `json:"trackId"`
+	Position   int      `json:"position"`
+	Title      string   `json:"title"`
+	Artists    []string `json:"artists"`
+	DurationMs int64    `json:"durationMs"`
+	// Problem is "missing" or "unsure".
+	Problem    string              `json:"problem"`
+	Suggestion *suggestionResponse `json:"suggestion,omitempty"`
+}
+
+// suggestionResponse is a rendition offered for a missing song: what to attach
+// if somebody says yes, and the variant to play a clip of.
+type suggestionResponse struct {
+	VariantID       string   `json:"variantId"`
+	Provider        string   `json:"provider"`
+	ProviderTrackID string   `json:"providerTrackId"`
+	Title           string   `json:"title"`
+	Artists         []string `json:"artists"`
+	Album           string   `json:"album,omitempty"`
+	DurationMs      int64    `json:"durationMs"`
+}
+
+func importReviewFrom(note library.ImportReview) importReviewResponse {
+	out := importReviewResponse{
+		TrackID: note.TrackID.String(), Position: note.Position, Title: note.Title,
+		Artists: note.Artists, DurationMs: note.DurationMs, Problem: note.Problem,
+	}
+	if out.Artists == nil {
+		out.Artists = []string{}
+	}
+	if suggestion := note.Suggestion; suggestion != nil {
+		out.Suggestion = &suggestionResponse{
+			VariantID: suggestion.VariantID.String(), Provider: suggestion.Provider,
+			ProviderTrackID: suggestion.Track.ProviderTrackID, Title: suggestion.Track.Title,
+			Artists: suggestion.Track.Artists, Album: suggestion.Track.Album,
+			DurationMs: suggestion.Track.DurationMs,
+		}
+	}
+	return out
 }
 
 type playlistImportStatus struct {
@@ -48,6 +94,10 @@ type playlistImportStatus struct {
 	Playable int               `json:"playable"`
 	Playlist *playlistResponse `json:"playlist,omitempty"`
 	Error    string            `json:"error,omitempty"`
+	// Review is every song the import could not settle so far: nothing found,
+	// or found only loosely. A client asks somebody to go through them once
+	// the import is done.
+	Review []importReviewResponse `json:"review"`
 }
 
 // handlePlaylistImportStart starts an import and answers with its id.
@@ -95,6 +145,10 @@ func (s *Server) runPlaylistImport(job *playlistImport, userID uuid.UUID, provid
 		job.mu.Lock()
 		job.done, job.total = done, total
 		job.mu.Unlock()
+	}, func(note library.ImportReview) {
+		job.mu.Lock()
+		job.review = append(job.review, importReviewFrom(note))
+		job.mu.Unlock()
 	})
 
 	job.mu.Lock()
@@ -110,7 +164,8 @@ func (s *Server) runPlaylistImport(job *playlistImport, userID uuid.UUID, provid
 	job.playlist = result.Playlist
 	job.playable = result.Playable
 	job.done, job.total = result.Added, result.Added
-	s.logger.Info("playlist imported", "playlist", result.Playlist.ID, "tracks", result.Added, "playable", result.Playable)
+	s.logger.Info("playlist imported", "playlist", result.Playlist.ID, "tracks", result.Added,
+		"playable", result.Playable, "to_review", len(result.Review))
 	// The playlist is new, so its songs are what to fetch next.
 	s.nudgePrefetch()
 }
@@ -137,6 +192,7 @@ func (s *Server) handlePlaylistImportStatus(w http.ResponseWriter, r *http.Reque
 		Total:    job.total,
 		Playable: job.playable,
 		Error:    job.err,
+		Review:   append([]importReviewResponse{}, job.review...),
 	}
 	if job.playlist != nil {
 		summary := playlistSummary(job.playlist, user.ID)

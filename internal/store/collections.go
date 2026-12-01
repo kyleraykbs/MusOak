@@ -694,7 +694,7 @@ func adoptAlbumArtwork(ctx context.Context, tx txLike, albumID uuid.UUID) error 
 // AlbumTracks lists an album's tracks in album order.
 func (d *DB) AlbumTracks(ctx context.Context, albumID uuid.UUID) ([]Track, error) {
 	rows, err := d.db.QueryContext(ctx, `
-		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url
+		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url, t.unverified_variant
 		FROM tracks t
 		JOIN track_albums ta ON ta.track_id = t.id
 		WHERE ta.album_id = ? ORDER BY ta.position`, albumID.String())
@@ -846,7 +846,7 @@ func (d *DB) ArtistTracks(ctx context.Context, artistID uuid.UUID, query string,
 		offset = 0
 	}
 	rows, err := d.db.QueryContext(ctx, `
-		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url
+		SELECT t.id, t.title, t.duration_ms, t.created_at, t.artwork_url, t.unverified_variant
 		FROM tracks t
 		JOIN track_artists ta ON ta.track_id = t.id
 		JOIN artists a ON a.id = ta.artist_id

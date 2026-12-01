@@ -108,6 +108,7 @@ func (s *Server) routeTable() []route {
 
 		{"GET /api/v1/tracks/{trackId}/sources", s.handleTrackSources},
 		{"POST /api/v1/tracks/{trackId}/sources", s.handleTrackSourceAttach},
+		{"POST /api/v1/tracks/{trackId}/verify", s.handleTrackVerify},
 		{"POST /api/v1/variants/{variantId}/vote", s.handleVariantVote},
 		{"PUT /api/v1/me/tracks/{trackId}/preference", s.handleTrackPreference},
 

@@ -35,6 +35,10 @@ const (
 	// EventMemberUpdated carries a member who is still in the room and has
 	// changed: gone away with songs queued, or come back.
 	EventMemberUpdated EventType = "member_updated"
+	// EventTrackUpdated says a song in the room has a different source, or
+	// that its loose match was confirmed: a client playing it loads it again
+	// when the source changed, and takes the warning off it either way.
+	EventTrackUpdated EventType = "track_updated"
 )
 
 // Event is one room state change, sent to every subscriber of that room.

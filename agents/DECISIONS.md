@@ -1,5 +1,35 @@
 # Decisions
 
+## 2026-12-01 A song the strict match cannot place gets a loose look, and a warning
+- Decision: `ResolveDetail` runs the strict search as before; when nothing on
+  any platform scores above the threshold it searches again by the core title
+  (release notes such as "Single Version", "Remastered 1999", "From ..." and
+  accents removed) and first credit, and scores every hit with `LooseScore`:
+  title words (containment counts), at least one credit word in common, length
+  within max(20 s, 40%), and no karaoke/cover/live/remix/instrumental/... the
+  song does not itself ask for; threshold 0.65. The winner is attached with
+  `AttachToTrack` and recorded in `tracks.unverified_variant` (migration 29); a
+  winner that is already another track's variant is not merged but returned as a
+  `Suggestion`. `POST /tracks/{id}/verify {correct}` keeps the source (yes) or
+  deletes that variant and its file (no); attaching a source by hand settles the
+  mark either way. Track responses carry `unverified`/`unverifiedVariantId`,
+  room queue items `unverified`, and `Manager.TrackChanged` publishes
+  `track_updated {trackId, unverified, sourceChanged}` plus the queue/playback
+  rows to every room holding the song. A playlist import no longer drops what it
+  cannot settle silently: the job's `review` lists `missing` (with any
+  suggestion) and `unsure` songs as they are found.
+- Why: Kyle's Spotify "The REAL Classic Christmas Playlist" import left Burl
+  Ives, Andy Williams, Augie Rios, Gene Autry and the Sugar-Plum Fairy with no
+  source; YouTube Music's own top answers were right but scored 0.78-0.80
+  against 0.80, or were 30 s longer. He asked for a looser second pass with a
+  warning, a yes/no while it plays, a clip to check, and for the import to
+  collect what it could not find and ask at the end.
+- Not changed: the strict score and threshold. The Grinch report (row 53 played
+  a 5:15 narrated version) was Spotify's own entry: that playlist row is the
+  5:15 Thurl Ravenscroft/Boris Karloff track, and it matched exactly.
+- Reversible: yes; a "no" deletes the variant, and a suggestion is never merged
+  without a person.
+
 ## 2026-12-01 Rooms have a mode; members say where they are and what to do with their songs
 - Decision: a room has `mode` - `speaker`, `remote` or `hybrid` (default),
   set at creation and by the host in `settings`. A member has `place` (`here`
