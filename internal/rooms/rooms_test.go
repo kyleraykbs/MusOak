@@ -105,6 +105,17 @@ func (f *fixture) enqueue(roomID, memberID string, trackIDs ...uuid.UUID) *Snaps
 // loop does once a second.
 func (f *fixture) tick() { f.m.tick(f.clock.Now().UnixMilli()) }
 
+// play moves the clock forward a beat at a time, as the server does: a song
+// that ends is followed by the next one then, not at the end of a long jump.
+func (f *fixture) play(d time.Duration) {
+	for step := 5 * time.Second; d > 0; d -= step {
+		if d < step {
+			step = d
+		}
+		f.advance(step)
+	}
+}
+
 // advance moves the clock forward and runs one beat.
 func (f *fixture) advance(d time.Duration) {
 	f.clock.Advance(d)
@@ -535,73 +546,83 @@ func TestMemberWhoHasPlayedYieldsToWhoHasNot(t *testing.T) {
 	}
 }
 
-// An open room nothing is playing in closes itself once it has been that way for
-// the idle window.
-func TestIdleRoomClosesItself(t *testing.T) {
+// A room with nothing to play stays open while its host is connected - they
+// may be about to queue something - and ends once its host has been gone for
+// a while.
+func TestAnEmptyRoomWaitsForItsHostAndEndsWithoutThem(t *testing.T) {
 	f := newFixture(t, nil)
-	f.m.idleAfter = time.Minute
+	f.m.hostGoneAfter = time.Minute
 	host := guest("host-1")
 	room := f.create("party", ControlsEveryone, "", host)
 	f.attach(host.ID)
 
+	f.advance(3 * time.Hour)
+	if _, err := f.m.Get(room.ID); err != nil {
+		t.Fatalf("an empty room closed under its connected host: %v", err)
+	}
+	f.dropOut(room.ID, host.ID)
 	f.advance(30 * time.Second)
 	if _, err := f.m.Get(room.ID); err != nil {
-		t.Fatalf("the room closed early: %v", err)
+		t.Fatalf("the room closed before its host had been gone a while: %v", err)
 	}
 	f.advance(31 * time.Second)
 	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
-		t.Fatalf("an idle room did not close itself: %v", err)
+		t.Fatalf("an empty room whose host left did not close: %v", err)
 	}
 }
 
-// A paused song is a room going nowhere and closes like an idle one; a room that
-// is playing is not idle and does not.
-func TestPlayingRoomIsNotIdleButAPausedOneIs(t *testing.T) {
+// A room playing to nobody connected keeps playing: the server is the room.
+// One paused with nobody connected is one everybody walked away from, and
+// closes after the idle window.
+func TestARoomPlaysOnWithNobodyConnectedButNotPausedForEver(t *testing.T) {
 	f := newFixture(t, nil)
 	f.m.idleAfter = time.Minute
 	host := guest("host-1")
 	room := f.create("party", ControlsEveryone, "", host)
-	song := f.track("song", 600_000)
+	song := f.track("song", 3_600_000)
 	f.attach(host.ID)
 	f.enqueue(room.ID, host.ID, song.ID)
+	f.dropOut(room.ID, host.ID)
 
-	f.advance(2 * time.Minute)
-	if _, err := f.m.Get(room.ID); err != nil {
-		t.Fatalf("a playing room closed itself: %v", err)
+	f.advance(30 * time.Minute)
+	if snap, err := f.m.Get(room.ID); err != nil || snap.Current == nil {
+		t.Fatalf("a room playing to nobody stopped: %v %+v", err, snap)
 	}
 
+	f.attach(host.ID)
 	if _, err := f.m.Pause(room.ID, host.ID); err != nil {
 		t.Fatal(err)
 	}
+	f.dropOut(room.ID, host.ID)
 	f.advance(59 * time.Second)
 	if _, err := f.m.Get(room.ID); err != nil {
 		t.Fatalf("a paused room closed early: %v", err)
 	}
 	f.advance(2 * time.Second)
 	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
-		t.Fatalf("a paused room did not close itself: %v", err)
+		t.Fatalf("a room paused with nobody here did not close: %v", err)
 	}
 }
 
-// Using a room puts its idle clock back: a room people are still filling is not
-// one to close under them.
-func TestUsingARoomPutsTheIdleClockBack(t *testing.T) {
+// A room whose songs run out with its host connected waits for more; once the
+// host is gone too, it ends.
+func TestARoomThatRunsOutOfSongsEndsOnlyWithoutItsHost(t *testing.T) {
 	f := newFixture(t, nil)
-	f.m.idleAfter = time.Minute
+	f.m.hostGoneAfter = time.Minute
 	host := guest("host-1")
 	room := f.create("party", ControlsEveryone, "", host)
 	f.attach(host.ID)
-	song := f.track("song", 30_000)
+	f.enqueue(room.ID, host.ID, f.track("song", 30_000).ID)
 
-	f.advance(50 * time.Second)
-	f.enqueue(room.ID, host.ID, song.ID)
-	f.advance(50 * time.Second)
-	if _, err := f.m.Get(room.ID); err != nil {
-		t.Fatalf("the room closed although somebody was still queueing: %v", err)
+	f.advance(31 * time.Second)
+	f.advance(2 * time.Minute)
+	if snap, err := f.m.Get(room.ID); err != nil || snap.Current != nil {
+		t.Fatalf("after its one song the room = %+v, %v; want it open and quiet", snap, err)
 	}
-	f.advance(time.Minute)
+	f.dropOut(room.ID, host.ID)
+	f.advance(61 * time.Second)
 	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
-		t.Fatalf("the room never closed after the idle window: %v", err)
+		t.Fatalf("a room out of songs with its host gone did not close: %v", err)
 	}
 }
 
@@ -829,39 +850,47 @@ func TestQueueEditsAndOwnership(t *testing.T) {
 	}
 }
 
-func TestLeavePromotesHostAndDropsQueue(t *testing.T) {
+// The host leaving ends the room for everybody, and says why. Somebody only
+// standing in for an owner who is away leaves like anybody else.
+func TestTheHostLeavingEndsTheRoom(t *testing.T) {
 	f := newFixture(t, nil)
 	host := guest("host-1")
 	room := f.create("party", ControlsEveryone, "", host)
 	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	track := f.track("song", 100_000)
 	f.attach(host.ID)
-	f.enqueue(room.ID, host.ID, track.ID)
-	if _, err := f.m.Vote(context.Background(), room.ID, host.ID, 5); err != nil {
-		t.Fatal(err)
-	}
-
-	events, cancel := f.m.Subscribe()
+	f.attach("bob")
+	f.enqueue(room.ID, "bob", f.track("song", 100_000).ID)
+	events, cancel := f.m.SubscribeRoom(room.ID)
 	defer cancel()
 
-	snap, err := f.m.Leave(room.ID, host.ID)
-	if err != nil {
+	if _, err := f.m.Leave(room.ID, host.ID); err != nil {
 		t.Fatal(err)
 	}
-	if snap.Host != "bob" {
-		t.Fatalf("host after leave = %s, want bob", snap.Host)
+	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("the room outlived its host leaving: %v", err)
 	}
-	if _, ok := snap.Queues[host.ID]; ok {
-		t.Fatal("the leaver's queue survived")
+	closed := waitEvent(t, events, EventRoomClosed)
+	if data, _ := closed.Data.(map[string]any); data["reason"] != "The host ended the room." {
+		t.Fatalf("room_closed = %+v, want the reason", closed.Data)
 	}
-	if snap.Current == nil || snap.Current.Votes[host.ID] != 0 {
-		t.Fatalf("the leaver's vote survived: %+v", snap.Current)
+
+	// A stand-in: the owner is away, bob leads, and bob leaving is just bob.
+	second := f.create("party two", ControlsEveryone, "", host)
+	if _, err := f.m.Join(second.ID, guest("bob"), "", ""); err != nil {
+		t.Fatal(err)
 	}
-	gone := waitEvent(t, events, EventQueueUpdated)
-	if data := gone.Data.(map[string]any); data["gone"] != true {
-		t.Fatalf("leave queue event = %+v", data)
+	f.enqueue(second.ID, host.ID, f.track("long", 600_000).ID)
+	f.dropOut(second.ID, host.ID)
+	if snap := f.get(second.ID); snap.Host != "bob" {
+		t.Fatalf("host while the owner is away = %s, want bob", snap.Host)
+	}
+	if _, err := f.m.Leave(second.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := f.m.Get(second.ID); err != nil || memberOf(snap, host.ID) == nil {
+		t.Fatalf("a stand-in leaving ended the owner's room: %v", err)
 	}
 }
 
@@ -995,57 +1024,38 @@ func TestAPausedRoomPeopleAreUsingIsNotIdle(t *testing.T) {
 	}
 }
 
-func TestDisconnectGraceLeavesRooms(t *testing.T) {
+// A connection closing is not a leave: the member is away once the grace has
+// passed with no connection of theirs, and here again when one opens. A second
+// tab keeps them here.
+func TestLosingEveryConnectionMakesAMemberAway(t *testing.T) {
 	f := newFixture(t, nil)
 	host := guest("host-1")
 	room := f.create("party", ControlsEveryone, "", host)
 	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
 		t.Fatal(err)
 	}
-
-	hasMember := func(id string) bool {
-		for _, member := range f.get(room.ID).Members {
-			if member.ID == id {
-				return true
-			}
-		}
-		return false
-	}
-	waitGone := func() bool {
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if !hasMember("bob") {
-				return true
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		return false
+	away := func() bool {
+		member := memberOf(f.get(room.ID), "bob")
+		return member != nil && member.Away
 	}
 
-	// A socket closing is not a leave until the grace has passed.
-	f.m.Connect("bob", "")
-	f.m.Disconnect("bob")
-	if !hasMember("bob") {
-		t.Fatal("the member left the moment the socket closed")
-	}
-	if !waitGone() {
-		t.Fatal("the disconnected member stayed in the room")
-	}
-
-	// A second tab, or a reconnect, keeps them there.
-	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
-		t.Fatal(err)
-	}
 	f.m.Connect("bob", "")
 	f.m.Connect("bob", "")
 	f.m.Disconnect("bob")
 	time.Sleep(50 * time.Millisecond)
-	if !hasMember("bob") {
-		t.Fatal("one of two sockets closing took the member out")
+	if away() {
+		t.Fatal("one of two connections closing made the member away")
 	}
-	f.m.Disconnect("bob")
-	if !waitGone() {
-		t.Fatal("the last socket closing did not take the member out")
+	f.dropOut(room.ID, "bob")
+	if !away() {
+		t.Fatal("losing every connection did not make the member away")
+	}
+	if memberOf(f.get(room.ID), "bob") == nil {
+		t.Fatal("losing every connection took the member out")
+	}
+	f.attach("bob")
+	if away() {
+		t.Fatal("the member's connection came back and they are still away")
 	}
 }
 
@@ -1434,14 +1444,26 @@ func TestRoomMovesOnWhenTheOnlyMemberWhoCouldPlayLeaves(t *testing.T) {
 // does when it lets go of its connection behind the lock screen.
 func (f *fixture) dropOut(roomID, memberID string) {
 	f.t.Helper()
+	// Every connection of theirs goes, however many the test opened.
 	f.m.Connect(memberID, "")
-	f.m.Disconnect(memberID)
+	for {
+		f.m.mu.Lock()
+		open := f.m.connections[memberID]
+		f.m.unlock()
+		if open == 0 {
+			break
+		}
+		f.m.Disconnect(memberID)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		f.m.mu.Lock()
 		_, pending := f.m.leaving[memberID]
 		f.m.unlock()
 		if !pending {
+			// The server beats every second; one beat here starts the clocks
+			// a test then moves in larger steps.
+			f.tick()
 			return
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -1511,8 +1533,8 @@ func TestAMemberWhoDropsOutKeepsTheirQueuedSongs(t *testing.T) {
 	}
 }
 
-// Somebody with nothing queued who drops out has left, as before.
-func TestAMemberWhoDropsOutWithNothingQueuedLeaves(t *testing.T) {
+// Somebody with nothing queued who drops out is greyed out, not gone.
+func TestAMemberWhoDropsOutWithNothingQueuedIsAway(t *testing.T) {
 	f := newFixture(t, nil)
 	room := f.create("party", ControlsEveryone, "", guest("kyle"))
 	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
@@ -1520,32 +1542,26 @@ func TestAMemberWhoDropsOutWithNothingQueuedLeaves(t *testing.T) {
 	}
 	f.attach("kyle")
 	f.dropOut(room.ID, "mum")
-	if memberOf(f.get(room.ID), "mum") != nil {
-		t.Fatal("a member with nothing queued stayed after dropping out")
+	if mum := memberOf(f.get(room.ID), "mum"); mum == nil || !mum.Away {
+		t.Fatalf("mum after dropping out = %+v, want her away", mum)
 	}
 }
 
-// An away member is kept for their songs: once those have played there is
-// nothing to keep them for.
-func TestAnAwayMemberLeavesWhenTheirSongsHavePlayed(t *testing.T) {
+// An away member stays in the room after their songs have played: they are
+// coming back.
+func TestAnAwayMemberStaysAfterTheirSongsHavePlayed(t *testing.T) {
 	f := newFixture(t, nil)
 	room := f.create("party", ControlsEveryone, "", guest("kyle"))
-	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+	if _, err := f.m.Join(room.ID, Member{ID: "mum", Name: "mum", Keep: KeepLeave}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	f.attach("kyle")
-	song := f.track("only", 100_000)
-	f.enqueue(room.ID, "mum", song.ID)
+	f.enqueue(room.ID, "mum", f.track("only", 100_000).ID)
 	f.dropOut(room.ID, "mum")
-
-	f.advance(50 * time.Second)
-	if memberOf(f.get(room.ID), "mum") == nil {
-		t.Fatal("the away member left while her song was still playing")
-	}
-	f.advance(51 * time.Second)
+	f.advance(101 * time.Second)
 	snap := f.get(room.ID)
-	if memberOf(snap, "mum") != nil {
-		t.Fatal("the away member stayed after her last song ended")
+	if mum := memberOf(snap, "mum"); mum == nil || !mum.Away {
+		t.Fatalf("mum after her song = %+v, want her still here, away", mum)
 	}
 	if snap.Current != nil {
 		t.Fatalf("current = %+v, want nothing on", snap.Current)
@@ -1660,26 +1676,35 @@ func TestAnAwayMemberIsNotCountedAmongThePeopleHere(t *testing.T) {
 	}
 }
 
-// A room whose members are all away keeps its place for them, but not for
-// ever.
-func TestARoomOfOnlyAwayMembersClosesAfterTheIdleWindow(t *testing.T) {
+// A road trip: everybody's phone loses the network, and the room plays its
+// songs on regardless. Only when they have run out with the host still gone
+// does it end.
+func TestARoomOfOnlyAwayMembersPlaysItsSongsOut(t *testing.T) {
 	f := newFixture(t, nil)
-	f.m.idleAfter = 10 * time.Minute
-	room := f.create("solo", ControlsEveryone, "", guest("mum"))
-	ids := make([]uuid.UUID, 0, 20)
-	for i := 0; i < 20; i++ {
-		ids = append(ids, f.track("song", 100_000).ID)
+	f.m.hostGoneAfter = time.Minute
+	room := f.create("car", ControlsEveryone, "", guest("kyle"))
+	if _, err := f.m.Join(room.ID, Member{ID: "mate", Name: "mate", Keep: KeepLeave}, "", ""); err != nil {
+		t.Fatal(err)
 	}
-	f.enqueue(room.ID, "mum", ids...)
-	f.dropOut(room.ID, "mum")
+	f.attach("kyle")
+	f.attach("mate")
+	f.enqueue(room.ID, "kyle", f.track("one", 100_000).ID, f.track("two", 100_000).ID)
+	f.enqueue(room.ID, "mate", f.track("three", 100_000).ID)
+	f.dropOut(room.ID, "kyle")
+	f.dropOut(room.ID, "mate")
 
-	f.advance(5 * time.Minute)
-	if _, err := f.m.Get(room.ID); err != nil {
-		t.Fatalf("the room closed the moment its only member dropped out: %v", err)
+	f.play(150 * time.Second)
+	snap, err := f.m.Get(room.ID)
+	if err != nil || snap.Current == nil {
+		t.Fatalf("the room stopped with everybody offline: %v %+v", err, snap)
 	}
-	f.advance(6 * time.Minute)
-	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
-		t.Fatalf("a room nobody is in stayed open: %v", err)
+	f.play(200 * time.Second)
+	if _, err := f.m.Get(room.ID); err != nil {
+		t.Fatalf("the room ended the moment its songs did: %v", err)
+	}
+	f.play(61 * time.Second)
+	if snap, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("a room out of songs with its host gone stayed open: %v current=%+v", err, snap.Current)
 	}
 }
 
@@ -1773,8 +1798,8 @@ func TestAMemberSaysWhereTheyAreAndWhatToDoWithTheirSongs(t *testing.T) {
 	}
 }
 
-// Somebody listening from elsewhere who has been gone three minutes has gone,
-// and their songs with them - except the one that is on.
+// Somebody listening from elsewhere who has been gone three minutes loses their
+// waiting songs - not the one that is on - and stays in the room, away.
 func TestARemoteMemberGoneForAFewMinutesLosesTheirSongs(t *testing.T) {
 	f := newFixture(t, nil)
 	room, err := f.m.CreateRoom(CreateOptions{Name: "far", Mode: ModeRemote}, guest("kyle"))
@@ -1796,8 +1821,9 @@ func TestARemoteMemberGoneForAFewMinutesLosesTheirSongs(t *testing.T) {
 	}
 	f.advance(61 * time.Second)
 	snap = f.get(room.ID)
-	if memberOf(snap, "mum") != nil {
-		t.Fatal("mum is still in the room after three minutes away")
+	// She stays, greyed: she may be in a tunnel. Her waiting songs are what go.
+	if mum := memberOf(snap, "mum"); mum == nil || !mum.Away {
+		t.Fatalf("mum after three minutes away = %+v, want her still in the room, away", mum)
 	}
 	if len(snap.MasterQueue) != 0 {
 		t.Fatalf("order = %+v, want her waiting song gone", snap.MasterQueue)

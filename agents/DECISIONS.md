@@ -1,5 +1,23 @@
 # Decisions
 
+## 2026-12-01 A room plays on through dropouts; it ends with its songs and host, or its host's leave
+- Decision: losing every connection always makes a member away (greyed),
+  never removes them - host included; they are here again when a connection
+  opens. A "brief" member's waiting songs (not the one on) are dropped after
+  `awayDropAfter`, and they stay. The room plays its songs whoever is
+  connected. It closes when it has no songs left and its host has had no
+  connection for `hostGoneAfter` (5 minutes), when it is paused with nobody
+  connected for `idleAfter` (2 hours), when the last member leaves, or when the
+  host leaves - unless the host is a stand-in for an owner who is still a
+  member, who then leaves like anybody else. `room_closed` carries a `reason`;
+  snapshots carry `owner` (the owner's member id when they are in the room).
+- Why: Kyle (2026-12-01), the road trip: "an internet dropout even for awhile
+  shouldn't drop the songs off the map and stop playing", "the room should only
+  end if it runs out of songs and there isn't an active host or if the host
+  clicks leave", "any member who has lost con on all devices though should get
+  grayed out including the host".
+- Reversible: yes.
+
 ## 2026-12-01 Being a favourite is its own choice beside the rating
 - Decision: `favorites.favourite` (migration 33) is "auto" (default), "yes" or
   "no"; `POST /me/favorites` takes `favourite` (alone it leaves the rating) and
