@@ -31,6 +31,19 @@ rec {
     '';
   };
 
+  serverPasswordFile = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    example = "/run/secrets/musoak-server-password";
+    description = ''
+      A file holding the server's own password. When set, every request has to
+      carry it (the X-MusOak-Password header; the web UI asks for it and keeps
+      it) before anything else - one shared password for a private server on a
+      public address. The file is read by the server's user at startup and
+      never enters the Nix store.
+    '';
+  };
+
   registrationOpen = lib.mkOption {
     type = lib.types.bool;
     default = true;
@@ -160,5 +173,7 @@ rec {
       };
     } (lib.optionalAttrs (cfg.storageDir != null) {
       storageDir = cfg.storageDir;
+    } // lib.optionalAttrs ((cfg.serverPasswordFile or null) != null) {
+      serverPasswordFile = cfg.serverPasswordFile;
     } // cfg.extraSettings);
 }

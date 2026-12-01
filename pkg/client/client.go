@@ -36,14 +36,26 @@ type Client struct {
 	// account instead.
 	memberID string
 	http     *http.Client
+	// serverPassword is the server's own password, for a server that asks
+	// for one before anything else; sent with every request.
+	serverPassword string
 }
 
 // Option configures a Client.
 type Option func(*Client)
 
+// ServerPasswordHeader is where a request carries the server password.
+const ServerPasswordHeader = "X-MusOak-Password"
+
 // WithToken authenticates every request with a bearer token.
 func WithToken(token string) Option {
 	return func(c *Client) { c.token = token }
+}
+
+// WithServerPassword sends the server's password with every request, for a
+// server that asks for one (its serverPassword setting).
+func WithServerPassword(password string) Option {
+	return func(c *Client) { c.serverPassword = password }
 }
 
 // WithMemberID sets the room member id used as a guest.
@@ -292,6 +304,9 @@ func sleepBackoff(ctx context.Context, attempt int) error {
 }
 
 func (c *Client) decorate(req *http.Request) {
+	if c.serverPassword != "" {
+		req.Header.Set(ServerPasswordHeader, c.serverPassword)
+	}
 	if token := c.Token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

@@ -173,6 +173,10 @@ func hashesPasswords(r *http.Request) bool {
 	switch r.URL.Path {
 	case "/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/me/password", "/api/v1/me/username":
 		return true
+	case "/api/v1/gate":
+		// Checking the server password is a guess worth limiting; asking
+		// whether there is one is not.
+		return r.Method == http.MethodPost
 	case "/api/v1/auth/guest":
 		// No hash, but an account per request: the same budget keeps one
 		// address from filling the users table.

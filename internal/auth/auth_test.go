@@ -468,6 +468,34 @@ func TestGuestAccountsLiveAsLongAsTheirSession(t *testing.T) {
 	}
 }
 
+// An account's session in use is renewed too: a token kept by a client (the
+// Discord bot's /link) lasts as long as it is used, not thirty days from the
+// sign-in. One left alone for a month still runs out.
+func TestASessionInUseIsRenewed(t *testing.T) {
+	svc, _ := newTestService(t, nil)
+	ctx := context.Background()
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+
+	_, used, err := svc.Register(ctx, "kept", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, idle, err := svc.Login(ctx, "kept", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		now = now.Add(20 * 24 * time.Hour)
+		if _, err := svc.Authenticate(ctx, used); err != nil {
+			t.Fatalf("a session in use ran out: %v", err)
+		}
+	}
+	if _, err := svc.Authenticate(ctx, idle); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("a session nobody used for eighty days still works: %v", err)
+	}
+}
+
 // A server that insists on a login hands out no guest accounts.
 func TestGuestAccountsAreRefusedWhereLoginIsRequired(t *testing.T) {
 	svc, _ := newTestService(t, func(cfg *config.Config) { cfg.RequireLogin = true })

@@ -72,6 +72,9 @@ const (
 // dialSocket opens a WebSocket, carrying the client's credentials.
 func (c *Client) dialSocket(ctx context.Context, path string) (*websocket.Conn, error) {
 	header := http.Header{}
+	if c.serverPassword != "" {
+		header.Set(ServerPasswordHeader, c.serverPassword)
+	}
 	if token := c.Token(); token != "" {
 		header.Set("Authorization", "Bearer "+token)
 	}

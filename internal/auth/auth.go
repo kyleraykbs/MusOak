@@ -279,12 +279,15 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*store.User, 
 		// what to do with an error that is not an authentication failure.
 		return nil, fmt.Errorf("auth: read the session's account: %w", err)
 	}
-	// A guest cannot sign in again, so their session is the only way back to
-	// what they made: it is renewed while it is used, once half of it is gone,
-	// rather than ending thirty days after the first visit.
-	if user.Guest && session.ExpiresAt.Sub(s.now()) < SessionTTL/2 {
+	// A session in use is renewed, once half of it is gone, rather than ending
+	// thirty days after the sign-in: what ends a session is a password change
+	// (which revokes the others), signing out, or a month of not being used.
+	// A guest cannot sign in again at all, and a client holding a token for
+	// somebody - the Discord bot's /link - should not need their password to
+	// keep it.
+	if session.ExpiresAt.Sub(s.now()) < SessionTTL/2 {
 		if err := s.db.ExtendSession(ctx, session.TokenHash, s.now().Add(SessionTTL)); err != nil {
-			s.logger.Warn("auth: extend a guest session", "error", err)
+			s.logger.Warn("auth: extend a session", "error", err)
 		}
 	}
 	return user, nil

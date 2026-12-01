@@ -1,5 +1,21 @@
 # Decisions
 
+## 2026-12-01 A server password, and sessions that last while they are used
+- Decision: `serverPassword` (or `serverPasswordFile`, which wins; NixOS option
+  `services.musoakd.serverPasswordFile`) makes every request carry the
+  password in `X-MusOak-Password` before anything else (`withServerPassword`,
+  outermost after the rate limiter). Open without it: `/healthz`,
+  `/api/v1/openapi.yaml`, and `/api/v1/gate` (GET says whether one is asked,
+  POST checks one; POST is limited like a login). A refusal is 401 with
+  `serverPasswordRequired: true`. `pkg/client` sends it with
+  `WithServerPassword`, on requests and the socket. Every session is now
+  renewed while it is used (guests only before), so a session ends on a
+  password change, a sign-out, or a month unused.
+- Why: a server on a public address should be able to be private - one
+  password everyone allowed shares, held in plain text by design. Kyle wants
+  the bot to keep tokens instead of passwords, with tokens lasting "unless the
+  user changes the password".
+
 ## 2026-12-01 A room plays on through dropouts; it ends with its songs and host, or its host's leave
 - Decision: losing every connection always makes a member away (greyed),
   never removes them - host included; they are here again when a connection

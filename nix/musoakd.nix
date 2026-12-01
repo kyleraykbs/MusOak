@@ -81,6 +81,7 @@ in
       listen
       requireLogin
       registrationOpen
+      serverPasswordFile
       providers
       defaultProviderOrder
       prefetchCount

@@ -122,10 +122,17 @@ type Client struct {
 
 // Config is the complete configuration, shared by the server and the CLI.
 type Config struct {
-	Listen               string         `json:"listen"`
-	StorageDir           string         `json:"storageDir"`
-	RequireLogin         bool           `json:"requireLogin"`
-	RegistrationOpen     bool           `json:"registrationOpen"`
+	Listen           string `json:"listen"`
+	StorageDir       string `json:"storageDir"`
+	RequireLogin     bool   `json:"requireLogin"`
+	RegistrationOpen bool   `json:"registrationOpen"`
+	// ServerPassword, when set, is asked of every request before anything
+	// else: one password for the whole server, shared by everyone allowed to
+	// use it - a private server on a public address. It is the server's, not
+	// anybody's account. ServerPasswordFile names a file to read it from, so
+	// it can stay out of a world-readable config; the file wins.
+	ServerPassword       string         `json:"serverPassword"`
+	ServerPasswordFile   string         `json:"serverPasswordFile"`
 	Providers            Providers      `json:"providers"`
 	DefaultProviderOrder []string       `json:"defaultProviderOrder"`
 	PrefetchCount        int            `json:"prefetchCount"`
@@ -264,6 +271,13 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Client.CacheDir == "" {
 		cfg.Client.CacheDir = DefaultCacheDir()
+	}
+	if cfg.ServerPasswordFile != "" {
+		raw, err := os.ReadFile(cfg.ServerPasswordFile)
+		if err != nil {
+			return nil, fmt.Errorf("read serverPasswordFile: %w", err)
+		}
+		cfg.ServerPassword = strings.TrimRight(string(raw), "\r\n")
 	}
 
 	if err := cfg.Validate(); err != nil {

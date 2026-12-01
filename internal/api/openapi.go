@@ -109,6 +109,8 @@ func (s *Server) routeTable() []route {
 		{"GET /api/v1/tracks/{trackId}/sources", s.handleTrackSources},
 		{"POST /api/v1/tracks/{trackId}/sources", s.handleTrackSourceAttach},
 		{"POST /api/v1/tracks/{trackId}/verify", s.handleTrackVerify},
+		{"GET /api/v1/gate", s.handleGate},
+		{"POST /api/v1/gate", s.handleGate},
 		{"POST /api/v1/tracks/{trackId}/reset", s.handleTrackReset},
 		{"GET /api/v1/me/assignments", s.handleMyAssignments},
 		{"POST /api/v1/variants/{variantId}/vote", s.handleVariantVote},
@@ -168,6 +170,7 @@ func (s *Server) routes() {
 // room and media prefixes by method.
 var publicPaths = map[string]bool{
 	"/healthz":              true,
+	"/api/v1/gate":          true,
 	"/api/v1/auth/register": true,
 	"/api/v1/auth/login":    true,
 	"/api/v1/openapi.yaml":  true,
