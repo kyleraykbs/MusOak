@@ -434,8 +434,10 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Chosen by a person: never asked about again (see the media length check).
+	// Chosen by a person: never asked about again (see the media length check),
+	// and how that platform credits the artist is remembered for next time.
 	if picked != nil {
+		s.matcher.LearnFromPick(r.Context(), id, picked)
 		correct := true
 		if err := s.store.RecordMatchCheck(r.Context(), &store.MatchCheck{
 			TrackID: id, VariantID: picked.ID, Reason: store.CheckPicked, Correct: &correct,
@@ -528,6 +530,9 @@ func (s *Server) handleTrackVerify(w http.ResponseWriter, r *http.Request) {
 		}
 		if *req.Correct {
 			err = s.store.SetTrackUnverified(r.Context(), id, uuid.Nil)
+			if variant, lookupErr := s.store.Variant(r.Context(), track.UnverifiedVariant); lookupErr == nil {
+				s.matcher.LearnFromPick(r.Context(), id, variant)
+			}
 		} else {
 			err = s.rejectLooseMatch(r.Context(), id, track.UnverifiedVariant)
 		}

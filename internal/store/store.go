@@ -192,6 +192,10 @@ type TrackRepo interface {
 	RecordMatchCheck(ctx context.Context, check *MatchCheck) error
 	AnswerMatchCheck(ctx context.Context, trackID, variantID uuid.UUID, correct bool) error
 	VariantConfirmed(ctx context.Context, variantID uuid.UUID) (bool, error)
+	// RecordArtistAlias and ArtistAliasesFor keep how platforms credit artists
+	// under other names (see aliases.go).
+	RecordArtistAlias(ctx context.Context, artistKey, artist, providerName, aliasKey, alias string) error
+	ArtistAliasesFor(ctx context.Context, artistKeys []string) (map[string][]ArtistAlias, error)
 }
 
 // VariantRepo stores provider renditions, unique per (provider, provider id).
@@ -553,6 +557,7 @@ var migrations = []migration{
 	{version: 28, name: "guest accounts", apply: addGuestAccounts},
 	{version: 29, name: "unverified matches", apply: addUnverifiedMatches},
 	{version: 30, name: "match checks", apply: addMatchChecks},
+	{version: 31, name: "artist aliases", apply: addArtistAliases},
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with

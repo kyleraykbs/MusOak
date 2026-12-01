@@ -3,6 +3,7 @@ package match
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kyleraykbs/MusOak/internal/provider"
@@ -41,31 +42,6 @@ func TestLooseScorePlacesWhatStrictMatchingMissed(t *testing.T) {
 			hit:  Candidate{Title: "The Nutcracker, Op. 71, Act 2: No. 14c, Pas de deux. Variation II. Dance of the Sugar-Plum Fairy", Artists: []string{"Sir Simon Rattle", "Berliner Philharmoniker", "Pyotr Ilyich Tchaikovsky"}, DurationMs: 146000},
 			ok:   true,
 		},
-		{
-			name: "a narrated version nearly twice as long",
-			want: Candidate{Title: "You're A Mean One, Mr. Grinch", Artists: []string{"Thurl Ravenscroft"}, DurationMs: 180266},
-			hit:  Candidate{Title: "You're A Mean One, Mr. Grinch", Artists: []string{"Thurl Ravenscroft", "Boris Karloff"}, DurationMs: 316000},
-		},
-		{
-			name: "karaoke",
-			want: Candidate{Title: "A Holly Jolly Christmas", Artists: []string{"Burl Ives"}, DurationMs: 134733},
-			hit:  Candidate{Title: "A Holly Jolly Christmas (Originally Performed by Burl Ives) [Karaoke Version]", Artists: []string{"MIDIFine Systems"}, DurationMs: 136000},
-		},
-		{
-			name: "the same title by somebody else",
-			want: Candidate{Title: "Donde Esta Santa Claus", Artists: []string{"Augie Rios"}, DurationMs: 138626},
-			hit:  Candidate{Title: "¿Dónde Está Santa Claus?", Artists: []string{"Los Lobos"}, DurationMs: 140000},
-		},
-		{
-			name: "a different song that shares two words",
-			want: Candidate{Title: "Happy Holiday / The Holiday Season", Artists: []string{"Andy Williams"}, DurationMs: 161356},
-			hit:  Candidate{Title: "Happy Holiday / I Saw Mommy Kissing Santa Claus (Medley)", Artists: []string{"Andy Williams"}, DurationMs: 151000},
-		},
-		{
-			name: "a live take for a studio song",
-			want: Candidate{Title: "White Christmas", Artists: []string{"Bing Crosby"}, DurationMs: 183000},
-			hit:  Candidate{Title: "White Christmas (Live)", Artists: []string{"Bing Crosby"}, DurationMs: 190000},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			score := LooseScore(tc.want, tc.hit)
@@ -73,6 +49,99 @@ func TestLooseScorePlacesWhatStrictMatchingMissed(t *testing.T) {
 				t.Fatalf("LooseScore = %.2f, accepted %v, want %v", score, got, tc.ok)
 			}
 		})
+	}
+}
+
+// The loose look leans towards finding something: the real recording wins
+// whenever it is among the hits, and a stand-in is matched (with a warning)
+// only when it is all there is.
+func TestLooseScorePrefersTheSongButSettlesForAStandIn(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		want, right    Candidate
+		standIn        Candidate
+		standInMatches bool
+	}{
+		{
+			name:           "a narrated version nearly twice as long",
+			want:           Candidate{Title: "You're A Mean One, Mr. Grinch", Artists: []string{"Thurl Ravenscroft"}, DurationMs: 180_266},
+			right:          Candidate{Title: "You're A Mean One, Mr. Grinch", Artists: []string{"Thurl Ravenscroft"}, DurationMs: 181_000},
+			standIn:        Candidate{Title: "You're A Mean One, Mr. Grinch", Artists: []string{"Thurl Ravenscroft", "Boris Karloff"}, DurationMs: 316_000},
+			standInMatches: true,
+		},
+		{
+			name:           "a karaoke track",
+			want:           Candidate{Title: "A Holly Jolly Christmas", Artists: []string{"Burl Ives"}, DurationMs: 134_733},
+			right:          Candidate{Title: "A Holly Jolly Christmas", Artists: []string{"Burl Ives"}, DurationMs: 136_000},
+			standIn:        Candidate{Title: "A Holly Jolly Christmas (Originally Performed by Burl Ives) [Karaoke Version]", Artists: []string{"MIDIFine Systems"}, DurationMs: 136_000},
+			standInMatches: false,
+		},
+		{
+			name:           "the same song by somebody else",
+			want:           Candidate{Title: "Donde Esta Santa Claus", Artists: []string{"Augie Rios"}, DurationMs: 138_626},
+			right:          Candidate{Title: "¿Dónde Está Santa Claus?", Artists: []string{"Augie Rios"}, DurationMs: 142_000},
+			standIn:        Candidate{Title: "¿Dónde Está Santa Claus?", Artists: []string{"Los Lobos"}, DurationMs: 140_000},
+			standInMatches: true,
+		},
+		{
+			name:           "a live take",
+			want:           Candidate{Title: "White Christmas", Artists: []string{"Bing Crosby"}, DurationMs: 183_000},
+			right:          Candidate{Title: "White Christmas", Artists: []string{"Bing Crosby"}, DurationMs: 183_000},
+			standIn:        Candidate{Title: "White Christmas (Live)", Artists: []string{"Bing Crosby"}, DurationMs: 190_000},
+			standInMatches: true,
+		},
+		{
+			name:           "the first song of a medley",
+			want:           Candidate{Title: "Happy Holiday / The Holiday Season", Artists: []string{"Andy Williams"}, DurationMs: 161_356},
+			right:          Candidate{Title: "Happy Holiday / The Holiday Season", Artists: []string{"Andy Williams"}, DurationMs: 157_000},
+			standIn:        Candidate{Title: "Happy Holiday", Artists: []string{"Andy Williams"}, DurationMs: 120_000},
+			standInMatches: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			right, standIn := LooseScore(tc.want, tc.right), LooseScore(tc.want, tc.standIn)
+			if right <= standIn {
+				t.Fatalf("the song scored %.2f and the stand-in %.2f: the song must win", right, standIn)
+			}
+			if got := standIn >= LooseThreshold; got != tc.standInMatches {
+				t.Fatalf("the stand-in alone scored %.2f: matched %v, want %v", standIn, got, tc.standInMatches)
+			}
+		})
+	}
+	// A title with too little in common is the one thing that is never a match.
+	if score := LooseScore(
+		Candidate{Title: "Happy Holiday / The Holiday Season", Artists: []string{"Andy Williams"}, DurationMs: 161_356},
+		Candidate{Title: "Christmas Holiday", Artists: []string{"Andy Williams"}, DurationMs: 113_000},
+	); score >= LooseThreshold {
+		t.Fatalf("a different song scored %.2f", score)
+	}
+}
+
+func TestLooseQueriesAskInOtherWords(t *testing.T) {
+	got := looseQueries("Rock & Roll Christmas - Single Version", []string{"Simon & Garfunkel"}, []string{"SimonGarfunkelVEVO"})
+	want := []string{
+		"Rock & Roll Christmas Simon & Garfunkel",
+		"Rock & Roll Christmas SimonGarfunkelVEVO",
+		"Rock and Roll Christmas Simon & Garfunkel",
+		"Rock & Roll Christmas Simon and Garfunkel",
+		"Rock & Roll Christmas",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("queries =\n  %q\nwant\n  %q", got, want)
+	}
+	medley := looseQueries("Happy Holiday / The Holiday Season", []string{"Andy Williams"}, nil)
+	if len(medley) < 2 || medley[1] != "Happy Holiday Andy Williams" {
+		t.Fatalf("medley queries = %q", medley)
+	}
+	classical := looseQueries("The Nutcracker, Op. 71: Dance of the Sugar-Plum Fairy", []string{"Tchaikovsky"}, nil)
+	found := false
+	for _, query := range classical {
+		if query == "Dance of the Sugar-Plum Fairy Tchaikovsky" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("classical queries = %q", classical)
 	}
 }
 
@@ -259,5 +328,57 @@ func TestBestHitPrefersTheRecordOverItsVideo(t *testing.T) {
 	best, _ := bestHit(want, []provider.Track{video, audio})
 	if best == nil || best.ProviderTrackID != "a" {
 		t.Fatalf("best = %+v, want the record's audio", best)
+	}
+}
+
+// A source picked by hand teaches how the platform credits the artist, and
+// the next song by that artist is matched with it - without narrowing the
+// search: other artists' hits are scored as they always were.
+func TestAHandPickTeachesHowAPlatformCreditsAnArtist(t *testing.T) {
+	sp := &fakeProvider{name: "spotify", caps: provider.Caps{Search: true}}
+	yt := &fakeProvider{name: "ytmusic", caps: provider.Caps{Search: true, Download: true}}
+	m, db := newTestMatcher(t, yt, sp)
+	ctx := context.Background()
+
+	first, _, err := m.Attach(ctx, "spotify", provider.Track{ProviderTrackID: "sp-1", Title: "Song One", Artists: []string{"Thurl Ravenscroft"}, DurationMs: 180_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, picked, err := m.AttachToTrack(ctx, first.ID, "ytmusic", provider.Track{ProviderTrackID: "yt-1", Title: "Song One", Artists: []string{"DisneyMusicVEVO"}, DurationMs: 180_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.LearnFromPick(ctx, first.ID, picked)
+	learned, err := db.ArtistAliasesFor(ctx, []string{NormalizeArtist("Thurl Ravenscroft")})
+	if err != nil || len(learned[NormalizeArtist("Thurl Ravenscroft")]) != 1 {
+		t.Fatalf("learned = %+v, %v", learned, err)
+	}
+
+	// The channel's upload of another of his songs now reads as his.
+	aliases := m.aliasesFor(ctx, []string{"Thurl Ravenscroft"})
+	hits := applyAliases("ytmusic", []provider.Track{
+		{ProviderTrackID: "yt-2", Title: "Song Two", Artists: []string{"DisneyMusicVEVO"}, DurationMs: 200_000},
+		{ProviderTrackID: "yt-3", Title: "Song Two", Artists: []string{"Somebody Else"}, DurationMs: 200_000},
+	}, aliases)
+	if hits[0].Artists[0] != "Thurl Ravenscroft" {
+		t.Fatalf("the channel's credit was not read as the artist: %+v", hits[0])
+	}
+	if hits[1].Artists[0] != "Somebody Else" {
+		t.Fatalf("another artist's hit was changed: %+v", hits[1])
+	}
+	// On another platform the channel means nothing yet.
+	if other := applyAliases("youtube", hits[:0:0], aliases); len(other) != 0 {
+		t.Fatal("unexpected hits")
+	}
+
+	// A pick already credited to the artist teaches nothing.
+	second, _, _ := m.Attach(ctx, "spotify", provider.Track{ProviderTrackID: "sp-2", Title: "Song Three", Artists: []string{"Burl Ives"}, DurationMs: 120_000})
+	_, plain, err := m.AttachToTrack(ctx, second.ID, "ytmusic", provider.Track{ProviderTrackID: "yt-4", Title: "Song Three", Artists: []string{"Burl Ives - Topic"}, DurationMs: 120_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.LearnFromPick(ctx, second.ID, plain)
+	if learned, _ := db.ArtistAliasesFor(ctx, []string{NormalizeArtist("Burl Ives")}); len(learned) != 0 {
+		t.Fatalf("learned an alias from a credit that was already the artist: %+v", learned)
 	}
 }

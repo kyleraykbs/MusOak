@@ -1,5 +1,29 @@
 # Decisions
 
+## 2026-12-01 The loose look leans towards finding something, asks in more words, and learns credits
+- Decision: `LooseScore` refuses only a title with too little in common
+  (looseTitle < 0.5, containment measured against the smaller title). A
+  different credit scores 0 for the artist; a length beyond the slack scores 0,
+  and beyond twice the slack costs 0.1; somebody else's take (live, remix,
+  cover, acoustic, ...) is multiplied by 0.75 and a recording without vocals
+  (karaoke, instrumental, ...) by 0.6 - so the song wins when it is among the
+  hits and a stand-in is matched, unverified, only when it is all there is.
+  `resolveLoose` asks in up to five more wordings, one at a time until
+  something will do: release-free title + first credit, + each learned credit,
+  "&"/"and" swapped in the title and in the credit, the first song of a medley
+  ("A / B"), the part after the last ":" (a classical movement), the title
+  alone. A song all of them found nothing for is not asked those again for six
+  hours (in memory). `artist_aliases` (migration 31) learns, from a source
+  picked by hand or a loose match confirmed, the platform credit that stood for
+  the song's artist when no credit was recognisably them; such a credit is read
+  as the artist when scoring and is one more wording - nothing is filtered by it.
+- Why: Kyle, 2026-12-01: "I'm not worried about bad matches as much as I'm
+  worried about not matching the song in the first place", and that learned
+  credits must not limit the search ("it should still try to look at other
+  artists to see if there's a better match"). Strict catalogue numbers for
+  classical works were declined for the same reason.
+- Reversible: yes.
+
 ## 2026-12-01 Matching checks the file, looks at the album, prefers the record, and keeps the answers
 - Decision: (1) when a provider file finishes downloading, its measured length
   is compared with the track's; more than max(15 s, 10%) apart marks the track

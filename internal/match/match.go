@@ -273,6 +273,39 @@ type Matcher struct {
 	// platforms at once, so attaching a playlist cannot become a hundred
 	// simultaneous provider searches.
 	background chan struct{}
+
+	// looseTried is when each song last went through every other wording and
+	// came up empty. The prefetcher asks again for a song with no source every
+	// few minutes, and a song no wording finds would otherwise be a dozen more
+	// searches each time - enough for a platform to start refusing them.
+	looseMu    sync.Mutex
+	looseTried map[uuid.UUID]time.Time
+}
+
+// looseRetryAfter is how long a song the other wordings found nothing for is
+// left before they are tried again. The plain search still runs every time.
+const looseRetryAfter = 6 * time.Hour
+
+func (m *Matcher) looseRecentlyTried(trackID uuid.UUID) bool {
+	m.looseMu.Lock()
+	defer m.looseMu.Unlock()
+	at, ok := m.looseTried[trackID]
+	return ok && time.Since(at) < looseRetryAfter
+}
+
+func (m *Matcher) noteLooseTried(trackID uuid.UUID) {
+	m.looseMu.Lock()
+	defer m.looseMu.Unlock()
+	if m.looseTried == nil {
+		m.looseTried = map[uuid.UUID]time.Time{}
+	}
+	// Old marks go as new ones come, so the map is only ever the recent ones.
+	for id, at := range m.looseTried {
+		if time.Since(at) >= looseRetryAfter {
+			delete(m.looseTried, id)
+		}
+	}
+	m.looseTried[trackID] = time.Now()
 }
 
 // New returns a matcher using the given score threshold.
@@ -649,6 +682,8 @@ func (m *Matcher) searchFor(ctx context.Context, p provider.Provider, want Candi
 		m.logger.Warn("match: search failed", "provider", p.Name(), "track", trackID, "error", err)
 		return nil, 0, nil
 	}
+	aliases := m.aliasesFor(ctx, want.Artists)
+	hits = applyAliases(p.Name(), hits, aliases)
 	pool := hitsFrom(p, hits)
 	best, bestScore := bestHit(want, hits)
 	if best == nil || bestScore < m.threshold {
@@ -664,6 +699,7 @@ func (m *Matcher) searchFor(ctx context.Context, p provider.Provider, want Candi
 			if moreErr != nil {
 				m.logger.Warn("match: search failed", "provider", p.Name(), "track", trackID, "error", moreErr)
 			} else {
+				more = applyAliases(p.Name(), more, aliases)
 				pool = append(pool, hitsFrom(p, more)...)
 				if better, betterScore := bestHit(want, more); better != nil && betterScore > bestScore {
 					best, bestScore = better, betterScore
@@ -1071,31 +1107,62 @@ func (m *Matcher) ResolveDetail(ctx context.Context, trackID uuid.UUID) (Resolve
 // best as unverified - or, when that rendition is already another song here,
 // hands it back as a suggestion rather than joining the two.
 func (m *Matcher) resolveLoose(ctx context.Context, trackID uuid.UUID, track *store.Track, want Candidate, pool []hitFrom) (ResolveResult, error) {
-	core := CoreTitle(track.Title)
-	if core == "" {
+	if CoreTitle(track.Title) == "" {
 		return ResolveResult{}, nil
 	}
-	query := core
+	var learned []string
 	if len(want.Artists) > 0 {
-		query = strings.TrimSpace(core + " " + want.Artists[0])
+		learned = m.learnedCredits(ctx, want.Artists[0])
 	}
-	for _, p := range m.providers.All() {
-		if !p.Capabilities().Download || ctx.Err() != nil {
-			continue
-		}
-		searchCtx, cancel := context.WithTimeout(ctx, SearchTimeout)
-		hits, err := p.Search(searchCtx, query, provider.SearchOpts{Limit: resolveLimit})
-		cancel()
-		if err != nil {
-			m.logger.Warn("match: loose search failed", "provider", p.Name(), "track", trackID, "error", err)
-			continue
-		}
-		pool = append(pool, hitsFrom(p, hits)...)
-	}
+	aliases := m.aliasesFor(ctx, want.Artists)
 
-	// The best candidate that is not already somebody else's song is attached;
-	// the best one overall, if it is somebody else's, is the suggestion.
+	// What the strict searches turned up is looked at first; then the song is
+	// asked for in other words, one wording at a time, until something will do.
 	var suggestion *Suggestion
+	queries := looseQueries(track.Title, want.Artists, learned)
+	if m.looseRecentlyTried(trackID) {
+		// Asked every other way not long ago: only what the strict searches
+		// turned up this time is looked at.
+		queries = nil
+	}
+	for round := 0; round <= len(queries); round++ {
+		if round > 0 {
+			query := queries[round-1]
+			for _, p := range m.providers.All() {
+				if !p.Capabilities().Download || ctx.Err() != nil {
+					continue
+				}
+				searchCtx, cancel := context.WithTimeout(ctx, SearchTimeout)
+				hits, err := p.Search(searchCtx, query, provider.SearchOpts{Limit: resolveLimit})
+				cancel()
+				if err != nil {
+					m.logger.Warn("match: loose search failed", "provider", p.Name(), "track", trackID, "error", err)
+					continue
+				}
+				pool = append(pool, hitsFrom(p, applyAliases(p.Name(), hits, aliases))...)
+			}
+		}
+		result, found, err := m.pickLoose(ctx, trackID, track, want, &pool, &suggestion)
+		if err != nil || found {
+			return result, err
+		}
+	}
+	if len(queries) > 0 {
+		m.noteLooseTried(trackID)
+	}
+	if suggestion != nil {
+		m.logger.Info("a loose match is already another song here; offering it",
+			"track", trackID, "title", track.Title, "provider", suggestion.Provider, "variant", suggestion.VariantID)
+	}
+	return ResolveResult{Suggestion: suggestion}, nil
+}
+
+// pickLoose attaches the best loose candidate in the pool that is not already
+// somebody else's song, noting the best one that is as the suggestion. It
+// reports whether it attached anything; the pool loses what it ruled out.
+func (m *Matcher) pickLoose(ctx context.Context, trackID uuid.UUID, track *store.Track, want Candidate, poolRef *[]hitFrom, suggestion **Suggestion) (ResolveResult, bool, error) {
+	pool := *poolRef
+	defer func() { *poolRef = pool }()
 	for len(pool) > 0 {
 		best, score := bestLooseHit(want, pool)
 		if best == nil {
@@ -1103,21 +1170,21 @@ func (m *Matcher) resolveLoose(ctx context.Context, trackID uuid.UUID, track *st
 		}
 		existing, err := m.db.VariantByProviderTrack(ctx, best.provider.Name(), best.track.ProviderTrackID)
 		if err == nil && existing.TrackID != trackID {
-			if suggestion == nil {
-				suggestion = &Suggestion{Provider: best.provider.Name(), Track: best.track, VariantID: existing.ID}
+			if *suggestion == nil {
+				*suggestion = &Suggestion{Provider: best.provider.Name(), Track: best.track, VariantID: existing.ID}
 			}
 			pool = withoutHit(pool, best)
 			continue
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return ResolveResult{}, err
+			return ResolveResult{}, false, err
 		}
 		_, variant, err := m.attachToTrack(ctx, trackID, best.provider.Name(), best.track)
 		if err != nil {
-			return ResolveResult{}, err
+			return ResolveResult{}, false, err
 		}
 		if err := m.db.SetTrackUnverified(ctx, trackID, variant.ID); err != nil {
-			return ResolveResult{}, err
+			return ResolveResult{}, false, err
 		}
 		if err := m.db.RecordMatchCheck(ctx, &store.MatchCheck{
 			TrackID: trackID, VariantID: variant.ID, Reason: store.CheckLoose, Score: score,
@@ -1128,13 +1195,9 @@ func (m *Matcher) resolveLoose(ctx context.Context, trackID uuid.UUID, track *st
 		m.logger.Info("matched a rendition loosely; it is to be checked",
 			"track", trackID, "title", track.Title, "provider", best.provider.Name(),
 			"rendition", best.track.Title, "loose_score", score)
-		return ResolveResult{Loose: true}, nil
+		return ResolveResult{Loose: true}, true, nil
 	}
-	if suggestion != nil {
-		m.logger.Info("a loose match is already another song here; offering it",
-			"track", trackID, "title", track.Title, "provider", suggestion.Provider, "variant", suggestion.VariantID)
-	}
-	return ResolveResult{Suggestion: suggestion}, nil
+	return ResolveResult{}, false, nil
 }
 
 // withoutHit is the pool with one hit taken out.
@@ -1231,7 +1294,8 @@ func (m *Matcher) albumTracks(ctx context.Context, p provider.Provider, want Can
 		if err != nil || detail == nil {
 			continue
 		}
-		for i, track := range detail.Tracks {
+		aliases := m.aliasesFor(ctx, want.Artists)
+		for i, track := range applyAliases(p.Name(), detail.Tracks, aliases) {
 			if track.Album == "" {
 				track.Album = album.Title
 			}
@@ -1242,6 +1306,100 @@ func (m *Matcher) albumTracks(ctx context.Context, p provider.Provider, want Can
 		}
 	}
 	return out
+}
+
+// aliasesFor is what each platform was learned to credit these artists as, by
+// platform and the credit's key, answering with the artist's own name.
+func (m *Matcher) aliasesFor(ctx context.Context, artists []string) map[string]string {
+	keys := make([]string, 0, len(artists))
+	for _, name := range artists {
+		if key := NormalizeArtist(name); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	learned, err := m.db.ArtistAliasesFor(ctx, keys)
+	if err != nil || len(learned) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, list := range learned {
+		for _, alias := range list {
+			out[alias.Provider+"\x00"+NormalizeArtist(alias.Alias)] = alias.Artist
+		}
+	}
+	return out
+}
+
+// learnedCredits is the names the platforms were learned to credit an artist
+// under, most used first: what a stubborn song is also searched by.
+func (m *Matcher) learnedCredits(ctx context.Context, artist string) []string {
+	key := NormalizeArtist(artist)
+	if key == "" {
+		return nil
+	}
+	learned, err := m.db.ArtistAliasesFor(ctx, []string{key})
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, alias := range learned[key] {
+		out = append(out, alias.Alias)
+	}
+	return out
+}
+
+// applyAliases reads a platform's credits the way it was learned to mean
+// them: a credit somebody confirmed stands for an artist is that artist. The
+// hits are copies; the provider's own answer is left as it was.
+func applyAliases(providerName string, hits []provider.Track, aliases map[string]string) []provider.Track {
+	if len(aliases) == 0 {
+		return hits
+	}
+	out := make([]provider.Track, len(hits))
+	for i, hit := range hits {
+		out[i] = hit
+		changed := false
+		credits := make([]string, len(hit.Artists))
+		for j, credit := range hit.Artists {
+			credits[j] = credit
+			if artist, ok := aliases[providerName+"\x00"+NormalizeArtist(credit)]; ok {
+				credits[j] = artist
+				changed = true
+			}
+		}
+		if changed {
+			out[i].Artists = credits
+		}
+	}
+	return out
+}
+
+// LearnFromPick remembers how a platform credits an artist, from a source a
+// person picked for a song (or a loose match they confirmed): when none of the
+// rendition's credits is recognisably the song's artist, its first credit -
+// the channel, usually - is that artist on that platform from now on.
+func (m *Matcher) LearnFromPick(ctx context.Context, trackID uuid.UUID, variant *store.Variant) {
+	if variant == nil || len(variant.Artists) == 0 {
+		return
+	}
+	artists, err := m.db.TrackArtists(ctx, trackID)
+	if err != nil || len(artists) == 0 {
+		return
+	}
+	names := artistNames(artists)
+	if len(artistWords(names)) > 0 && containment(artistWords(names), artistWords(variant.Artists)) > 0 {
+		// Already the artist by name: nothing to learn.
+		return
+	}
+	credit := strings.TrimSpace(variant.Artists[0])
+	if err := m.db.RecordArtistAlias(ctx, NormalizeArtist(names[0]), names[0], variant.Provider, NormalizeArtist(credit), credit); err != nil {
+		m.logger.Warn("match: could not learn an artist's credit", "track", trackID, "error", err)
+		return
+	}
+	m.logger.Info("learned how a platform credits an artist", "artist", names[0], "provider", variant.Provider, "credit", credit)
 }
 
 func tracksOf(hits []hitFrom) []provider.Track {
