@@ -17,6 +17,11 @@ import (
 // A request carries it in the X-MusOak-Password header. The web UI's proxy
 // adds that header from a cookie for what a browser cannot set headers on -
 // audio, images, the room socket - the same way it carries the session token.
+//
+// A request with a live session needs no password: the password guards getting
+// a session (signing in, signing up, joining as a guest) and looking around
+// without one. So whoever was signed in when the password was turned on stays
+// in, and changing the password does not sign anybody out.
 
 // serverPasswordHeader is where a request carries the server password.
 const serverPasswordHeader = "X-MusOak-Password"
@@ -41,11 +46,12 @@ func (s *Server) serverPasswordMatches(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// withServerPassword refuses every request without the server password, when
-// the server has one.
+// withServerPassword refuses every request without the server password or a
+// session, when the server has one.
 func (s *Server) withServerPassword(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.ServerPassword == "" || gateOpenPaths[r.URL.Path] || s.serverPasswordMatches(r) {
+		if s.cfg.ServerPassword == "" || gateOpenPaths[r.URL.Path] ||
+			s.currentUser(r) != nil || s.serverPasswordMatches(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -60,11 +66,13 @@ type gateRequest struct {
 	Password string `json:"password"`
 }
 
-// handleGate says whether the server asks for a password (GET), or checks one
-// (POST): 204 when it is right, 401 when it is not.
+// handleGate says whether the server asks this caller for a password (GET) -
+// not one with a session - or checks one (POST): 204 when it is right, 401
+// when it is not.
 func (s *Server) handleGate(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]bool{"required": s.cfg.ServerPassword != ""})
+		required := s.cfg.ServerPassword != "" && s.currentUser(r) == nil
+		writeJSON(w, http.StatusOK, map[string]bool{"required": required})
 		return
 	}
 	var req gateRequest

@@ -65,6 +65,45 @@ func TestTheServerPasswordGatesEverything(t *testing.T) {
 	}
 }
 
+// Whoever is signed in stays in when the password is turned on: a live session
+// passes without it, and is not asked for it. A dead token is no session.
+func TestASignedInSessionNeedsNoServerPassword(t *testing.T) {
+	c := newHTTPTestServer(t, func(cfg *config.Config) {
+		cfg.RateLimit.LoginPerMinute = 0
+		cfg.RequireLogin = true
+	})
+	token := c.register("kyle", "hunter2hunter2")
+	// The password goes on after the session was made.
+	c.Server.cfg.ServerPassword = "open-sesame"
+
+	if got := c.do(http.MethodGet, "/api/v1/me", token, nil).Code; got != http.StatusOK {
+		t.Fatalf("a signed-in request without the password = %d, want 200", got)
+	}
+	rec := c.do(http.MethodGet, "/api/v1/gate", token, nil)
+	var answer struct {
+		Required bool `json:"required"`
+	}
+	c.decode(rec, &answer)
+	if answer.Required {
+		t.Fatal("a signed-in caller is told the server asks for its password")
+	}
+
+	rec = c.do(http.MethodGet, "/api/v1/providers", "not-a-token", nil)
+	var refusal struct {
+		ServerPasswordRequired bool `json:"serverPasswordRequired"`
+	}
+	c.decode(rec, &refusal)
+	// requireLogin is on as well: a stranger is asked for the server's password
+	// first, which is the question the web app knows how to put.
+	if rec.Code != http.StatusUnauthorized || !refusal.ServerPasswordRequired {
+		t.Fatalf("a dead token = %d %s, want the server password asked", rec.Code, rec.Body.String())
+	}
+	if got := c.doHeaders(http.MethodPost, "/api/v1/auth/register", nil,
+		map[string]string{"username": "sam", "password": "hunter2hunter2"}).Code; got != http.StatusUnauthorized {
+		t.Fatalf("signing up without the password = %d, want 401", got)
+	}
+}
+
 // doHeaders is do with headers of the caller's choosing and no token.
 func (c *testClient) doHeaders(method, path string, headers map[string]string, body any) *httptest.ResponseRecorder {
 	c.t.Helper()

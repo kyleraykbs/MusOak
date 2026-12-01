@@ -1443,7 +1443,8 @@ paths:
       description: |
         A server with `serverPassword` set refuses every other request (401,
         `serverPasswordRequired: true`) unless it carries the password in the
-        `X-MusOak-Password` header. This endpoint is always open.
+        `X-MusOak-Password` header or a live session token. `required` is
+        false for a caller whose token is live. This endpoint is always open.
       operationId: gateStatus
       security: []
       responses:

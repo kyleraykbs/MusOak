@@ -15,8 +15,9 @@ type contextKey int
 // userKey carries the authenticated user through the request context.
 const userKey contextKey = iota
 
-// withAuth resolves the bearer token (if any) and enforces requireLogin.
-func (s *Server) withAuth(next http.Handler) http.Handler {
+// withIdentity resolves the bearer token (if any) into the request's user. It
+// runs before the server password, because a signed-in session is let past it.
+func (s *Server) withIdentity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token := bearerToken(r); token != "" {
 			user, err := s.auth.Authenticate(r.Context(), token)
@@ -29,7 +30,14 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 				s.logger.Warn("auth: token lookup failed", "error", err)
 			}
 		}
+		next.ServeHTTP(w, r)
+	})
+}
 
+// withLoginRequired enforces requireLogin. It runs after the server password,
+// so a stranger to a private server is asked for that first.
+func (s *Server) withLoginRequired(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.RequireLogin && s.currentUser(r) == nil && !isPublic(r) {
 			writeError(w, http.StatusUnauthorized, "login required")
 			return

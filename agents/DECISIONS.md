@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-01 A live session passes the server password
+- Decision: a request whose bearer token is a live session needs no server
+  password, and `GET /api/v1/gate` answers `required: false` for it. The
+  password guards getting a session (sign in, sign up, guest) and anonymous
+  use. The chain is `withRateLimits(withIdentity(withServerPassword(
+  withLoginRequired(mux))))`: the token is resolved before the gate, and
+  requireLogin is checked after it, so a stranger is asked for the server
+  password first.
+- Why: Kyle asked that everyone already signed in when the password went on
+  not be asked for it. A consequence: changing the server password does not
+  sign anybody out.
+
 ## 2026-12-01 A server password, and sessions that last while they are used
 - Decision: `serverPassword` (or `serverPasswordFile`, which wins; NixOS option
   `services.musoakd.serverPasswordFile`) makes every request carry the

@@ -274,7 +274,7 @@ func (s *Server) Handler() http.Handler { return s.handler() }
 // the CLI's embedded server and Run all serve this, so none of them can
 // accidentally bypass authentication or the rate limits.
 func (s *Server) handler() http.Handler {
-	return s.withRateLimits(s.withServerPassword(s.withAuth(s.mux)))
+	return s.withRateLimits(s.withIdentity(s.withServerPassword(s.withLoginRequired(s.mux))))
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
