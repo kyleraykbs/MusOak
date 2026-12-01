@@ -29,6 +29,9 @@ const (
 	EventQueueUpdated EventType = "queue_updated"
 	EventPlayback     EventType = "playback"
 	EventRoomClosed   EventType = "room_closed"
+	// EventRoomUpdated carries the settings a host changed: who may drive, and
+	// whether saved ratings may skip a song.
+	EventRoomUpdated EventType = "room_updated"
 )
 
 // Event is one room state change, sent to every subscriber of that room.

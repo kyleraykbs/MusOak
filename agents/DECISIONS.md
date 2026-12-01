@@ -1,5 +1,37 @@
 # Decisions
 
+## 2026-11-30 yt-dlp comes from its own nixpkgs pin
+- Decision: the flake has a second nixpkgs input, `nixpkgs-ytdlp`, and the
+  server's PATH and the dev shell take `yt-dlp` from it. Bump it alone with
+  `nix flake update nixpkgs-ytdlp`.
+- Why: a system that builds musoak points `nixpkgs` at its own pin (`follows`),
+  which on amanita was from July; yt-dlp 2026.07.04 answered every YouTube
+  download with `HTTP Error 403` by late November, while 2026.11.23 downloads
+  the same videos. The downloader has to move faster than the rest.
+- Reversible: yes.
+
+## 2026-11-30 A room moves past a song nobody in it can fetch
+- Decision: `POST /rooms/{id}/unplayable {itemId}` records that a member's
+  client could not fetch the current item; once every member of the room has
+  said so the room advances (reason `unplayable`), and the tick checks again so
+  a member leaving can complete the set. A report for another item changes
+  nothing. It is not a control: it works under host-controls.
+- Why: the room's clock runs whether or not anyone has the file, so a song the
+  provider refused was its whole length of silence. One member failing must not
+  take the song from the others, hence everybody.
+- Reversible: yes.
+
+## 2026-11-30 A room's rules can be changed by its host
+- Decision: `POST /rooms/{id}/settings {controls?, autoSkip?}`, host only,
+  published as `room_updated` with both values; the snapshot carries
+  `autoSkip`. A vote sent with `autoSkip` present is an automatic one (cast from
+  a saved rating), and whether it may skip is now the room's `autoSkip`, not the
+  value the client sent. A pressed vote (no field) always counts.
+- Why: who may drive was fixed at creation, and auto-skip was a checkbox on
+  each member's own page that decided for the whole room.
+- Reversible: yes; older clients that send `autoSkip: true` no longer skip
+  unless the host turns the room's setting on.
+
 ## 2026-11-20 A play stops only its own listener's last one
 - Decision: `EnsurePrimaryFor(ctx, variant, requester)` keeps, per variant, one
   fetch and the requesters waiting on it (`playFetch.waiting`). A new play stops

@@ -83,6 +83,10 @@ type playback struct {
 	started    bool
 	paused     bool
 	durationMs int64
+	// unplayable names the members whose client could not fetch this song. A
+	// song every member has given up on is silence the room would otherwise sit
+	// through for its whole length.
+	unplayable map[string]bool
 }
 
 // positionMs is where the song is at server time nowMs.
@@ -99,10 +103,13 @@ func (p *playback) positionMs(nowMs int64) int64 {
 
 // room is the mutable room state; every access happens under Manager.mu.
 type room struct {
-	id          string
-	name        string
-	host        string
-	controls    Controls
+	id       string
+	name     string
+	host     string
+	controls Controls
+	// autoSkip lets the members' saved ratings, cast for them as a song
+	// starts, skip it. The host's to set; a vote a member presses always counts.
+	autoSkip    bool
 	password    string // join password, empty for none; never leaves the manager
 	createdAtMs int64
 	// owner is who the room belongs to, in a form that outlives a session: the
@@ -165,6 +172,7 @@ type Snapshot struct {
 	Name        string                 `json:"name"`
 	Host        string                 `json:"host"`
 	Controls    Controls               `json:"controls"`
+	AutoSkip    bool                   `json:"autoSkip"`
 	CreatedAtMs int64                  `json:"createdAtMs"`
 	Members     []Member               `json:"members"`
 	MemberCount int                    `json:"memberCount"`
@@ -434,6 +442,11 @@ func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 			if m.advanceLocked(room, "ended", "") {
 				published = true
 			}
+		}
+		// A member leaving can be what makes a song nobody's: the ones still
+		// here had all said they cannot play it.
+		if m.nobodyCanPlayLocked(room) && m.advanceLocked(room, "unplayable", "") {
+			published = true
 		}
 		// A beat carries the queue the server's own advance changed; a member's
 		// edit announced itself the moment it was made.
@@ -1330,9 +1343,13 @@ func (m *Manager) Vote(ctx context.Context, roomID, memberID string, score float
 		return nil, ErrNoPlayback
 	}
 	current.votes[memberID] = score
+	// A vote a member pressed always counts towards a skip. One cast for them
+	// from a saved rating (the caller says which by passing autoSkip at all)
+	// counts only when the host has turned that on for the room: it is the
+	// room's setting, not something each client decides for everybody.
 	shouldEvaluateSkip := true
 	if len(autoSkip) > 0 {
-		shouldEvaluateSkip = autoSkip[0]
+		shouldEvaluateSkip = room.autoSkip
 	}
 	skip := shouldEvaluateSkip && m.shouldSkipLocked(room, current)
 	trackID := current.item.TrackID
@@ -1370,6 +1387,105 @@ func (m *Manager) persistVote(ctx context.Context, vote store.Vote) {
 }
 
 // roomLocked finds an open room.
+// Settings are what a host may change about a room once it exists. A nil field
+// is left as it is.
+type Settings struct {
+	Controls *Controls `json:"controls,omitempty"`
+	AutoSkip *bool     `json:"autoSkip,omitempty"`
+}
+
+// UpdateSettings changes who may drive the room and whether saved ratings may
+// skip a song. Only the host may: these are the room's rules, and under
+// host-controls nobody else could be allowed to hand themselves the transport.
+func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*Snapshot, error) {
+	if settings.Controls != nil && *settings.Controls != ControlsHost && *settings.Controls != ControlsEveryone {
+		return nil, ErrInvalidControl
+	}
+	m.mu.Lock()
+	defer m.unlock()
+
+	room, err := m.roomLocked(roomID)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := room.members[memberID]; !ok {
+		return nil, ErrMemberNotFound
+	}
+	if memberID != room.host {
+		return nil, ErrForbidden
+	}
+	m.touchedLocked(room)
+	changed := false
+	if settings.Controls != nil && *settings.Controls != room.controls {
+		room.controls = *settings.Controls
+		changed = true
+	}
+	if settings.AutoSkip != nil && *settings.AutoSkip != room.autoSkip {
+		room.autoSkip = *settings.AutoSkip
+		changed = true
+	}
+	if changed {
+		m.logger.Info("room settings changed", "room", room.id, "by", memberID,
+			"controls", room.controls, "auto_skip", room.autoSkip)
+		m.publishLocked(room, EventRoomUpdated, map[string]any{
+			"controls": room.controls, "autoSkip": room.autoSkip,
+		})
+	}
+	return m.snapshotLocked(room), nil
+}
+
+// Unplayable records that a member's client could not fetch the song that is
+// on, and moves the room on once that is true of everybody in it.
+//
+// The room's clock runs whether or not anyone has the file, so a song no
+// provider will hand over used to be its whole length of silence. One member
+// failing is not a reason to take the song from the others, who may be hearing
+// it fine; all of them failing is nobody listening. A report about a song the
+// room has already left is late, not wrong, and changes nothing.
+func (m *Manager) Unplayable(roomID, memberID, itemID string) (*Snapshot, error) {
+	m.mu.Lock()
+	defer m.unlock()
+
+	room, err := m.roomLocked(roomID)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := room.members[memberID]; !ok {
+		return nil, ErrMemberNotFound
+	}
+	current := room.current
+	if current == nil || current.item.ID != itemID {
+		return m.snapshotLocked(room), nil
+	}
+	if current.unplayable == nil {
+		current.unplayable = map[string]bool{}
+	}
+	if !current.unplayable[memberID] {
+		current.unplayable[memberID] = true
+		m.logger.Info("room: a member cannot play the song", "room", room.id, "member", memberID,
+			"track", current.item.TrackID, "of", len(room.members), "failed", len(current.unplayable))
+	}
+	if m.nobodyCanPlayLocked(room) {
+		m.advanceLocked(room, "unplayable", memberID)
+	}
+	return m.snapshotLocked(room), nil
+}
+
+// nobodyCanPlayLocked reports whether every member in the room has said they
+// cannot play the song that is on.
+func (m *Manager) nobodyCanPlayLocked(room *room) bool {
+	current := room.current
+	if current == nil || len(current.unplayable) == 0 || len(room.members) == 0 {
+		return false
+	}
+	for memberID := range room.members {
+		if !current.unplayable[memberID] {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manager) roomLocked(roomID string) (*room, error) {
 	room, ok := m.rooms[roomID]
 	if !ok {
@@ -1508,6 +1624,7 @@ func (m *Manager) snapshotLocked(room *room) *Snapshot {
 		Name:        room.name,
 		Host:        room.host,
 		Controls:    room.controls,
+		AutoSkip:    room.autoSkip,
 		CreatedAtMs: room.createdAtMs,
 		Members:     make([]Member, 0, len(room.order)),
 		MemberCount: len(room.members),

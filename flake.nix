@@ -3,6 +3,13 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The downloader's own pin. YouTube changes what it will serve a few times
+    # a year and only a current yt-dlp keeps up: one from July answered every
+    # download in November with "HTTP Error 403". A system that builds musoak
+    # usually points `nixpkgs` at its own, older, pin (`follows`), which is
+    # right for everything but this - so yt-dlp comes from here, and is bumped
+    # with `nix flake update nixpkgs-ytdlp` without moving anything else.
+    nixpkgs-ytdlp.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
   };
 
@@ -45,9 +52,13 @@
       };
 
       perSystem =
-        { pkgs, lib, self', ... }:
+        { pkgs, lib, self', system, ... }:
         let
           version = "2.0.0";
+
+          # From its own pin (see the input). Named as nixpkgs names it, so the
+          # dev shell's `with pkgs` list picks this one up too.
+          yt-dlp = inputs.nixpkgs-ytdlp.legacyPackages.${system}.yt-dlp;
 
           # ytmusicapi's parser for the watch-next response broke under a
           # YouTube change: it read `tabRenderer.endpoint` directly and raised
@@ -69,7 +80,7 @@
           # helper that talks to YT Music, the downloader and its transcoders.
           providerRuntime = [
             (pkgs.python3.withPackages (_: [ ytmusicapi ]))
-            pkgs.yt-dlp
+            yt-dlp
             pkgs.ffmpeg
           ];
           providerPath = lib.makeBinPath providerRuntime;

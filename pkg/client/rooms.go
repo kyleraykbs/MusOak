@@ -73,6 +73,7 @@ type Room struct {
 	Name        string                 `json:"name"`
 	Host        string                 `json:"host"`
 	Controls    string                 `json:"controls"`
+	AutoSkip    bool                   `json:"autoSkip"`
 	CreatedAtMs int64                  `json:"createdAtMs"`
 	Members     []RoomMember           `json:"members"`
 	MemberCount int                    `json:"memberCount"`
@@ -233,6 +234,33 @@ func (r *RoomClient) Resume(ctx context.Context) (*Room, error) {
 // Skip advances past the current track.
 func (r *RoomClient) Skip(ctx context.Context) (*Room, error) {
 	return r.command(ctx, "/skip")
+}
+
+// RoomSettings are the rules a host may change; a nil field is left alone.
+type RoomSettings struct {
+	Controls *string `json:"controls,omitempty"`
+	AutoSkip *bool   `json:"autoSkip,omitempty"`
+}
+
+// UpdateSettings changes who may drive the room and whether saved ratings may
+// skip a song. Only the host may.
+func (r *RoomClient) UpdateSettings(ctx context.Context, settings RoomSettings) (*Room, error) {
+	var out Room
+	if err := r.client.do(ctx, http.MethodPost, r.path("/settings"), settings, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Unplayable reports that this member could not fetch the song that is on; the
+// room moves on once every member has said so.
+func (r *RoomClient) Unplayable(ctx context.Context, itemID string) (*Room, error) {
+	var out Room
+	body := map[string]string{"itemId": itemID}
+	if err := r.client.do(ctx, http.MethodPost, r.path("/unplayable"), body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // Seek moves the room position; clients correct their drift with small seeks.

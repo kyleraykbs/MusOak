@@ -2538,10 +2538,63 @@ paths:
               required: [score]
               properties:
                 score: { type: number, format: double, minimum: 0.1, maximum: 5.0, multipleOf: 0.1 }
-                autoSkip: { type: boolean, default: false }
+                autoSkip:
+                  type: boolean
+                  description: |
+                    Present when the vote was cast for the member from a saved
+                    rating rather than pressed. Such a vote counts towards a
+                    skip only when the room's own `autoSkip` setting is on;
+                    the value sent is not what decides.
       responses:
         "200": { $ref: "#/components/responses/RoomState" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/rooms/{roomId}/settings:
+    post:
+      tags: [rooms]
+      summary: Change the room's rules
+      description: |
+        Only the host may. A field left out is left as it is. Members hear the
+        change as a `room_updated` event carrying both settings.
+      operationId: updateRoomSettings
+      parameters: [{ $ref: "#/components/parameters/RoomID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                controls: { type: string, enum: [host, everyone] }
+                autoSkip: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/RoomState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/rooms/{roomId}/unplayable:
+    post:
+      tags: [rooms]
+      summary: Report that the current track could not be fetched here
+      description: |
+        A member's client says it cannot play the song that is on. Once every
+        member of the room has said so, the room moves to the next song rather
+        than sitting through one nobody hears. A report naming an item the room
+        has already left changes nothing.
+      operationId: reportUnplayable
+      parameters: [{ $ref: "#/components/parameters/RoomID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemId]
+              properties:
+                itemId: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/RoomState" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
 
@@ -3341,6 +3394,9 @@ components:
         name: { type: string }
         host: { type: string }
         controls: { type: string, enum: [host, everyone] }
+        autoSkip:
+          type: boolean
+          description: Whether votes cast from members' saved ratings may skip a song. The host's to set.
         hasPassword:
           type: boolean
           description: Whether joining requires a password.

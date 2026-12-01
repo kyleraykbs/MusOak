@@ -1236,3 +1236,196 @@ func TestARedactedSnapshotKeepsOnlyWhatFindsTheRoom(t *testing.T) {
 		t.Error("redacted lists must be empty, not null: clients read them as lists")
 	}
 }
+
+// The host can change the room's rules while it is running, and nobody else can.
+func TestHostChangesTheRoomsSettings(t *testing.T) {
+	f := newFixture(t, nil)
+	host := guest("host-1")
+	room := f.create("party", ControlsEveryone, "", host)
+	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+
+	hostOnly := ControlsHost
+	if _, err := f.m.UpdateSettings(room.ID, "bob", Settings{Controls: &hostOnly}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a member changed the room's rules: err = %v", err)
+	}
+	wrong := Controls("anyone")
+	if _, err := f.m.UpdateSettings(room.ID, host.ID, Settings{Controls: &wrong}); !errors.Is(err, ErrInvalidControl) {
+		t.Fatalf("an unknown policy was taken: err = %v", err)
+	}
+
+	on := true
+	snap, err := f.m.UpdateSettings(room.ID, host.ID, Settings{Controls: &hostOnly, AutoSkip: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Controls != ControlsHost || !snap.AutoSkip {
+		t.Fatalf("settings after the change = %q auto-skip %v", snap.Controls, snap.AutoSkip)
+	}
+	// The members hear it as it happens, with both settings in it.
+	heard := false
+	for !heard {
+		select {
+		case event := <-events:
+			if event.Type != EventRoomUpdated {
+				continue
+			}
+			data, _ := event.Data.(map[string]any)
+			if data["controls"] != ControlsHost || data["autoSkip"] != true {
+				t.Fatalf("room_updated carried %+v", data)
+			}
+			heard = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("no room_updated event was published")
+		}
+	}
+
+	// The policy bites at once: bob may no longer drive.
+	song := f.track("song", 100_000)
+	f.attach(host.ID)
+	f.enqueue(room.ID, host.ID, song.ID)
+	if _, err := f.m.Pause(room.ID, "bob"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("bob paused a host-controlled room: err = %v", err)
+	}
+	// A field left out is left alone.
+	everyone := ControlsEveryone
+	snap, err = f.m.UpdateSettings(room.ID, host.ID, Settings{Controls: &everyone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Controls != ControlsEveryone || !snap.AutoSkip {
+		t.Fatalf("a partial change touched the rest: %q auto-skip %v", snap.Controls, snap.AutoSkip)
+	}
+}
+
+// Saved ratings skip a song only when the host has turned that on; a vote a
+// member presses always counts.
+func TestSavedRatingsSkipOnlyWhenTheRoomAllowsIt(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config) {
+		cfg.ListenTogether.SkipThreshold = 2.0
+		cfg.ListenTogether.MinVotersForSkip = 2
+		cfg.ListenTogether.VoterFractionForSkip = 1.0
+	})
+	host := guest("host-1")
+	room := f.create("party", ControlsEveryone, "", host)
+	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	bad := f.track("bad", 100_000)
+	worse := f.track("worse", 100_000)
+	good := f.track("good", 100_000)
+	f.attach(host.ID)
+	f.enqueue(room.ID, host.ID, bad.ID, worse.ID, good.ID)
+
+	// Both members' saved ratings are low, and a client claiming auto-skip does
+	// not make it so: the room has it off.
+	for _, member := range []string{host.ID, "bob"} {
+		if _, err := f.m.Vote(context.Background(), room.ID, member, 1, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != bad.ID {
+		t.Fatalf("saved ratings skipped a song in a room that has auto-skip off: %+v", snap.Current)
+	}
+	// A pressed vote still skips.
+	if _, err := f.m.Vote(context.Background(), room.ID, "bob", 1); err != nil {
+		t.Fatal(err)
+	}
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != worse.ID {
+		t.Fatalf("a pressed vote did not skip: %+v", snap.Current)
+	}
+
+	// The host turns it on: now the saved ratings do, whatever the client says.
+	on := true
+	if _, err := f.m.UpdateSettings(room.ID, host.ID, Settings{AutoSkip: &on}); err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{host.ID, "bob"} {
+		if _, err := f.m.Vote(context.Background(), room.ID, member, 1, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != good.ID {
+		t.Fatalf("saved ratings did not skip with auto-skip on: %+v", snap.Current)
+	}
+}
+
+// A song no member's client could fetch is not sat through: the room moves on
+// once everybody in it has said so, and not before.
+func TestRoomMovesPastASongNobodyCanPlay(t *testing.T) {
+	f := newFixture(t, nil)
+	host := guest("host-1")
+	room := f.create("party", ControlsHost, "", host)
+	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	broken := f.track("broken", 200_000)
+	fine := f.track("fine", 200_000)
+	f.attach(host.ID)
+	f.enqueue(room.ID, host.ID, broken.ID, fine.ID)
+	itemID := f.get(room.ID).Current.Item.ID
+
+	// One member failing leaves the song with the other, who may be hearing it.
+	// It works under host-controls too: this is not a skip, and bob is not
+	// driving anything.
+	snap, err := f.m.Unplayable(room.ID, "bob", itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Current == nil || snap.Current.Item.TrackID != broken.ID {
+		t.Fatalf("one member's failure took the song from the room: %+v", snap.Current)
+	}
+	// Saying it twice is still one member.
+	if snap, _ = f.m.Unplayable(room.ID, "bob", itemID); snap.Current.Item.TrackID != broken.ID {
+		t.Fatal("one member reporting twice moved the room on")
+	}
+	// A report about a song the room is not on changes nothing.
+	if snap, err = f.m.Unplayable(room.ID, host.ID, "some-other-item"); err != nil || snap.Current.Item.TrackID != broken.ID {
+		t.Fatalf("a stale report moved the room: %+v, err = %v", snap.Current, err)
+	}
+	// Everybody: the next song is on, from its start.
+	snap, err = f.m.Unplayable(room.ID, host.ID, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Current == nil || snap.Current.Item.TrackID != fine.ID || !snap.Current.Started {
+		t.Fatalf("the room did not move past a song nobody can play: %+v", snap.Current)
+	}
+	// And the reports were that song's: the new one starts with none.
+	if snap, _ = f.m.Unplayable(room.ID, "bob", snap.Current.Item.ID); snap.Current.Item.TrackID != fine.ID {
+		t.Fatal("the last song's reports counted against the next one")
+	}
+	// Somebody outside the room has no say.
+	if _, err := f.m.Unplayable(room.ID, "stranger", itemID); !errors.Is(err, ErrMemberNotFound) {
+		t.Fatalf("a stranger's report was taken: err = %v", err)
+	}
+}
+
+// The member who could play it leaving is what makes the song nobody's.
+func TestRoomMovesOnWhenTheOnlyMemberWhoCouldPlayLeaves(t *testing.T) {
+	f := newFixture(t, nil)
+	host := guest("host-1")
+	room := f.create("party", ControlsEveryone, "", host)
+	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	broken := f.track("broken", 200_000)
+	fine := f.track("fine", 200_000)
+	f.attach(host.ID)
+	f.enqueue(room.ID, host.ID, broken.ID, fine.ID)
+	itemID := f.get(room.ID).Current.Item.ID
+	if _, err := f.m.Unplayable(room.ID, host.ID, itemID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Leave(room.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Second)
+	f.m.tick(f.m.NowMs())
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != fine.ID {
+		t.Fatalf("the room stayed on a song its only member cannot play: %+v", snap.Current)
+	}
+}

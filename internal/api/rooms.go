@@ -47,6 +47,10 @@ type seekRequest struct {
 	PositionMs int64 `json:"positionMs"`
 }
 
+type unplayableRequest struct {
+	ItemID string `json:"itemId"`
+}
+
 type voteRequest struct {
 	Score    float64 `json:"score"`
 	AutoSkip *bool   `json:"autoSkip,omitempty"`
@@ -331,6 +335,46 @@ func (s *Server) handleRoomSeek(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	room, err := s.rooms.Seek(r.PathValue("roomId"), member.ID, req.PositionMs)
+	if err != nil {
+		writeRoomError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, room)
+}
+
+// handleRoomSettings changes the room's rules: who may drive it, and whether
+// saved ratings may skip a song. The host's alone.
+func (s *Server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
+	member, ok := s.callerMember(r, false)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "member identity required")
+		return
+	}
+	var req rooms.Settings
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	room, err := s.rooms.UpdateSettings(r.PathValue("roomId"), member.ID, req)
+	if err != nil {
+		writeRoomError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, room)
+}
+
+// handleRoomUnplayable hears that a member's client could not fetch the song
+// that is on. The room moves on once that is true of everybody in it.
+func (s *Server) handleRoomUnplayable(w http.ResponseWriter, r *http.Request) {
+	member, ok := s.callerMember(r, false)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "member identity required")
+		return
+	}
+	var req unplayableRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	room, err := s.rooms.Unplayable(r.PathValue("roomId"), member.ID, req.ItemID)
 	if err != nil {
 		writeRoomError(w, err)
 		return
