@@ -614,3 +614,37 @@ func TestAddFavoriteWithoutARatingKeepsTheRating(t *testing.T) {
 		t.Errorf("rating = %d, want 40", ratings[track.ID])
 	}
 }
+
+func TestMatchChecksKeepQuestionsAndAnswers(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	track := &Track{Title: "Song"}
+	if err := db.CreateTrack(ctx, track); err != nil {
+		t.Fatal(err)
+	}
+	variant := uuid.New()
+	if err := db.RecordMatchCheck(ctx, &MatchCheck{TrackID: track.ID, VariantID: variant, Reason: CheckLoose, Score: 0.71, Detail: "wanted x; found y"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.VariantConfirmed(ctx, variant); err != nil || ok {
+		t.Fatalf("confirmed before any answer: %v %v", ok, err)
+	}
+	if err := db.AnswerMatchCheck(ctx, track.ID, variant, true); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := db.VariantConfirmed(ctx, variant); !ok {
+		t.Fatal("the yes was not kept")
+	}
+	checks, err := db.MatchChecks(ctx, 10)
+	if err != nil || len(checks) != 1 || checks[0].Correct == nil || !*checks[0].Correct || checks[0].Score != 0.71 {
+		t.Fatalf("checks = %+v, %v", checks, err)
+	}
+	// An answer with no open question is kept on its own.
+	other := uuid.New()
+	if err := db.AnswerMatchCheck(ctx, track.ID, other, false); err != nil {
+		t.Fatal(err)
+	}
+	if checks, _ := db.MatchChecks(ctx, 10); len(checks) != 2 || *checks[0].Correct {
+		t.Fatalf("checks = %+v", checks)
+	}
+}

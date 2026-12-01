@@ -768,3 +768,57 @@ func TestReimportingAConvertedFileMakesNothingNew(t *testing.T) {
 		t.Errorf("tracks after a re-import = %d, want the one song", len(tracks))
 	}
 }
+
+// A file whose length disagrees with its song is a match to be checked, unless
+// somebody has already said that rendition is right.
+func TestAFetchedFileOfTheWrongLengthIsMarkedToBeChecked(t *testing.T) {
+	dir := t.TempDir()
+	fixture := tone(t, dir, "fixture.opus", 1.0)
+	fake := &fakeProvider{name: "ytmusic", fixture: fixture}
+	m, db := newTestManager(t, fake)
+	ctx := context.Background()
+
+	seed := func(songMs int64) *store.Variant {
+		variant := seedVariant(t, db, true, "ytmusic")
+		if err := db.SetTrackDuration(ctx, variant.TrackID, songMs); err != nil {
+			t.Fatal(err)
+		}
+		return variant
+	}
+
+	// One second of file for a song that runs three minutes.
+	wrong := seed(180_000)
+	if _, err := m.Ensure(ctx, wrong.ID); err != nil {
+		t.Fatal(err)
+	}
+	track, _ := db.Track(ctx, wrong.TrackID)
+	if track.UnverifiedVariant != wrong.ID {
+		t.Fatalf("the song was not marked to be checked: %+v", track)
+	}
+	checks, err := db.MatchChecks(ctx, 10)
+	if err != nil || len(checks) != 1 || checks[0].Reason != store.CheckLength {
+		t.Fatalf("checks = %+v, %v", checks, err)
+	}
+
+	// The same length: nothing to ask.
+	right := seed(1_000)
+	if _, err := m.Ensure(ctx, right.ID); err != nil {
+		t.Fatal(err)
+	}
+	if track, _ := db.Track(ctx, right.TrackID); track.Unverified() {
+		t.Fatal("a file of the song's own length was marked")
+	}
+
+	// Somebody said it is right already: not asked again.
+	confirmed := seed(180_000)
+	yes := true
+	if err := db.RecordMatchCheck(ctx, &store.MatchCheck{TrackID: confirmed.TrackID, VariantID: confirmed.ID, Reason: store.CheckPicked, Correct: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Ensure(ctx, confirmed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if track, _ := db.Track(ctx, confirmed.TrackID); track.Unverified() {
+		t.Fatal("a rendition somebody chose was marked again")
+	}
+}

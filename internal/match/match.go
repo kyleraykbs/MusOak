@@ -971,6 +971,16 @@ func (m *Matcher) ResolveDetail(ctx context.Context, trackID uuid.UUID) (Resolve
 		best, bestScore, hits := m.searchFor(ctx, p, want, query, trackID)
 		pool = append(pool, hits...)
 		if best == nil || bestScore < m.threshold {
+			// The title search found nothing sure. The record the song is
+			// from is the other way in: a soundtrack's or a compilation's
+			// tracklist names its songs its own way, but it is that record.
+			albumHits := m.albumTracks(ctx, p, want, trackID)
+			pool = append(pool, albumHits...)
+			if better, betterScore := bestHit(want, tracksOf(albumHits)); better != nil && betterScore > bestScore {
+				best, bestScore = better, betterScore
+			}
+		}
+		if best == nil || bestScore < m.threshold {
 			m.logger.Debug("match: no resolution candidate above threshold",
 				"provider", p.Name(), "track", trackID, "score", bestScore)
 			continue
@@ -1109,6 +1119,12 @@ func (m *Matcher) resolveLoose(ctx context.Context, trackID uuid.UUID, track *st
 		if err := m.db.SetTrackUnverified(ctx, trackID, variant.ID); err != nil {
 			return ResolveResult{}, err
 		}
+		if err := m.db.RecordMatchCheck(ctx, &store.MatchCheck{
+			TrackID: trackID, VariantID: variant.ID, Reason: store.CheckLoose, Score: score,
+			Detail: matchDetail(want, best.provider.Name(), best.track),
+		}); err != nil {
+			m.logger.Warn("match: could not record a loose match", "track", trackID, "error", err)
+		}
 		m.logger.Info("matched a rendition loosely; it is to be checked",
 			"track", trackID, "title", track.Title, "provider", best.provider.Name(),
 			"rendition", best.track.Title, "loose_score", score)
@@ -1156,11 +1172,91 @@ func bestHit(want Candidate, hits []provider.Track) (*provider.Track, float64) {
 			DurationMs: hit.DurationMs,
 			ISRC:       hit.ISRC,
 		})
-		if ranked := score + rankBonus(i); best == nil || ranked > bestRank {
+		if ranked := score + rankBonus(i) - videoPenalty(*hit); best == nil || ranked > bestRank {
 			best, bestScore, bestRank = hit, score, ranked
 		}
 	}
 	return best, bestScore
+}
+
+// videoPenalty is what being a music video costs a hit when choosing between
+// close candidates: a video's audio carries its intro and skits, and the
+// platform's official audio of the same song is the better file. It moves
+// only the choice, never the score the threshold is compared with.
+func videoPenalty(hit provider.Track) float64 {
+	if hit.Video {
+		return 0.10
+	}
+	return 0
+}
+
+// albumTracks looks the song's record up on a platform that browses albums and
+// hands back the tracklist of the best one or two that match it, each track
+// carrying that album's name. Nothing when the song names no album or the
+// platform cannot browse them.
+func (m *Matcher) albumTracks(ctx context.Context, p provider.Provider, want Candidate, trackID uuid.UUID) []hitFrom {
+	browser, ok := p.(provider.AlbumSearcher)
+	if !ok || strings.TrimSpace(want.Album) == "" || !p.Capabilities().Download {
+		return nil
+	}
+	query := CoreTitle(want.Album)
+	if len(want.Artists) > 0 {
+		query = strings.TrimSpace(query + " " + want.Artists[0])
+	}
+	searchCtx, cancel := context.WithTimeout(ctx, SearchTimeout)
+	albums, err := browser.SearchAlbums(searchCtx, query, provider.SearchOpts{Limit: 5})
+	cancel()
+	if err != nil {
+		m.logger.Warn("match: album search failed", "provider", p.Name(), "track", trackID, "error", err)
+		return nil
+	}
+	wantAlbum := CoreTitle(want.Album)
+	wantArtists := artistWords(want.Artists)
+	var out []hitFrom
+	opened := 0
+	for _, album := range albums {
+		if opened >= 2 {
+			break
+		}
+		if looseTitle(wantAlbum, CoreTitle(album.Title)) < 0.6 {
+			continue
+		}
+		if len(wantArtists) > 0 && len(album.Artists) > 0 && containment(wantArtists, artistWords(album.Artists)) == 0 {
+			continue
+		}
+		opened++
+		detailCtx, detailCancel := context.WithTimeout(ctx, SearchTimeout)
+		detail, err := browser.Album(detailCtx, album.ProviderAlbumID)
+		detailCancel()
+		if err != nil || detail == nil {
+			continue
+		}
+		for i, track := range detail.Tracks {
+			if track.Album == "" {
+				track.Album = album.Title
+			}
+			if len(track.Artists) == 0 {
+				track.Artists = album.Artists
+			}
+			out = append(out, hitFrom{provider: p, track: track, rank: i})
+		}
+	}
+	return out
+}
+
+func tracksOf(hits []hitFrom) []provider.Track {
+	out := make([]provider.Track, len(hits))
+	for i := range hits {
+		out[i] = hits[i].track
+	}
+	return out
+}
+
+// matchDetail is what a person tuning the matcher reads about one match.
+func matchDetail(want Candidate, providerName string, hit provider.Track) string {
+	return fmt.Sprintf("wanted %q by %s (%ds); found %q by %s (%ds) on %s",
+		want.Title, strings.Join(want.Artists, ", "), want.DurationMs/1000,
+		hit.Title, strings.Join(hit.Artists, ", "), hit.DurationMs/1000, providerName)
 }
 
 // rankBonus is what a provider's own order is worth.

@@ -417,7 +417,7 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	_, _, err := s.matcher.AttachToTrack(r.Context(), id, req.Provider, provider.Track{
+	_, picked, err := s.matcher.AttachToTrack(r.Context(), id, req.Provider, provider.Track{
 		ProviderTrackID: req.ProviderTrackID,
 		Title:           req.Title,
 		Artists:         req.Artists,
@@ -434,6 +434,15 @@ func (s *Server) handleTrackSourceAttach(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Chosen by a person: never asked about again (see the media length check).
+	if picked != nil {
+		correct := true
+		if err := s.store.RecordMatchCheck(r.Context(), &store.MatchCheck{
+			TrackID: id, VariantID: picked.ID, Reason: store.CheckPicked, Correct: &correct,
+		}); err != nil {
+			s.logger.Warn("could not record a picked source", "track", id, "error", err)
+		}
+	}
 	variants, err := s.store.VariantsForTrack(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err, "track not found")
@@ -512,6 +521,11 @@ func (s *Server) handleTrackVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if track.Unverified() {
+		// The answer is kept against the question, for the length check and
+		// for tuning the matcher.
+		if err := s.store.AnswerMatchCheck(r.Context(), id, track.UnverifiedVariant, *req.Correct); err != nil {
+			s.logger.Warn("could not record a match answer", "track", id, "error", err)
+		}
 		if *req.Correct {
 			err = s.store.SetTrackUnverified(r.Context(), id, uuid.Nil)
 		} else {

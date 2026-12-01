@@ -1,5 +1,27 @@
 # Decisions
 
+## 2026-12-01 Matching checks the file, looks at the album, prefers the record, and keeps the answers
+- Decision: (1) when a provider file finishes downloading, its measured length
+  is compared with the track's; more than max(15 s, 10%) apart marks the track
+  unverified with that variant (`checkLength`), unless that variant was already
+  confirmed or picked by hand. (2) When the strict title search finds nothing
+  above the threshold on a platform that browses albums, the song's album is
+  searched (core title + first credit), up to two albums whose titles agree
+  (looseTitle >= 0.6) and share a credit are opened, and their tracklists are
+  scored strictly like any other hit (and join the loose pool). (3) Music videos
+  cost 0.10 in the choice between strict candidates (0.16 between loose ones),
+  never in the score the threshold sees; plain YouTube hits are videos unless
+  the channel is an "- Topic" upload. (4) `match_checks` (migration 30) keeps
+  every loose match with its score and detail, every length mismatch, every
+  hand-picked source (correct) and every yes/no; `VariantConfirmed` reads it.
+- Why: Kyle picked these from the list of improvements (2026-12-01), to catch
+  wrong files that matched on paper, to find soundtrack and compilation songs
+  titled differently, to avoid videos with skits, and so thresholds can be tuned
+  later from the household's own answers rather than guesses.
+- Not done: strict catalogue numbers for classical works (offered, not chosen),
+  and audio fingerprinting (would send fingerprints to acoustid.org).
+- Reversible: yes.
+
 ## 2026-12-01 A song the strict match cannot place gets a loose look, and a warning
 - Decision: `ResolveDetail` runs the strict search as before; when nothing on
   any platform scores above the threshold it searches again by the core title

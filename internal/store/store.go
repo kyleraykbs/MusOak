@@ -187,6 +187,11 @@ type TrackRepo interface {
 	// because somebody said it is not this song, and says which one it was
 	// (uuid.Nil when there was none). Its file record goes with it.
 	RejectUnverified(ctx context.Context, trackID uuid.UUID) (uuid.UUID, error)
+	// RecordMatchCheck, AnswerMatchCheck and VariantConfirmed keep the
+	// questions put about sources and their answers (see matchchecks.go).
+	RecordMatchCheck(ctx context.Context, check *MatchCheck) error
+	AnswerMatchCheck(ctx context.Context, trackID, variantID uuid.UUID, correct bool) error
+	VariantConfirmed(ctx context.Context, variantID uuid.UUID) (bool, error)
 }
 
 // VariantRepo stores provider renditions, unique per (provider, provider id).
@@ -547,6 +552,7 @@ var migrations = []migration{
 	{version: 27, name: "release read stamps", apply: addReleaseReadAt},
 	{version: 28, name: "guest accounts", apply: addGuestAccounts},
 	{version: 29, name: "unverified matches", apply: addUnverifiedMatches},
+	{version: 30, name: "match checks", apply: addMatchChecks},
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with

@@ -268,6 +268,55 @@ func New(dir string, quotaBytes int64, db Store, providers *provider.Registry, a
 	}
 }
 
+// lengthSlackMs and lengthSlack bound how far a fetched file may run from the
+// song's own length before somebody is asked whether it is the right one:
+// fifteen seconds, or a tenth of the song when that is more.
+const (
+	lengthSlackMs int64 = 15_000
+	lengthSlack         = 0.10
+)
+
+// checkLength compares a file just fetched with the length the song is
+// supposed to have, and marks the song to be checked when they disagree.
+//
+// A match can be sure on paper and wrong in the file: a music video with a
+// skit before the song, a live upload titled as the record, a narrated
+// version. The file's own length is the one fact about it nobody typed, and
+// the only one this server can measure. A rendition somebody already said is
+// right, or chose themselves, is not asked about again; neither is a song
+// already waiting for an answer.
+func (m *Manager) checkLength(ctx context.Context, track *store.Track, variant *store.Variant, fileMs int64) {
+	if track == nil || variant == nil || track.DurationMs <= 0 || fileMs <= 0 || track.Unverified() {
+		return
+	}
+	slack := int64(float64(track.DurationMs) * lengthSlack)
+	if slack < lengthSlackMs {
+		slack = lengthSlackMs
+	}
+	diff := fileMs - track.DurationMs
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff <= slack {
+		return
+	}
+	if confirmed, err := m.db.VariantConfirmed(ctx, variant.ID); err != nil || confirmed {
+		return
+	}
+	if err := m.db.SetTrackUnverified(ctx, track.ID, variant.ID); err != nil {
+		m.logger.Warn("media: could not mark a song to be checked", "track", track.ID, "error", err)
+		return
+	}
+	detail := fmt.Sprintf("the %s file of %q is %ds; the song is %ds", variant.Provider, variant.Title, fileMs/1000, track.DurationMs/1000)
+	if err := m.db.RecordMatchCheck(ctx, &store.MatchCheck{
+		TrackID: track.ID, VariantID: variant.ID, Reason: store.CheckLength, Detail: detail,
+	}); err != nil {
+		m.logger.Warn("media: could not record a length check", "track", track.ID, "error", err)
+	}
+	m.logger.Info("media: a fetched file's length disagrees with its song; it is to be checked",
+		"track", track.ID, "variant", variant.ID, "file_ms", fileMs, "song_ms", track.DurationMs)
+}
+
 // Dir is where finished renditions live.
 func (m *Manager) Dir() string { return m.dir }
 
@@ -494,6 +543,8 @@ func (m *Manager) fetch(ctx context.Context, variantID uuid.UUID, primary bool) 
 		if err := m.db.SetTrackDuration(ctx, variant.TrackID, file.DurationMs); err != nil {
 			m.logger.Warn("media: set track duration", "track", variant.TrackID, "error", err)
 		}
+	} else if err == nil {
+		m.checkLength(ctx, track, variant, file.DurationMs)
 	}
 
 	m.setStatus(Status{

@@ -80,6 +80,10 @@ func TestSearchParsesDumpJSON(t *testing.T) {
 	if len(second.Artists) != 1 || second.Artists[0] != "Some Channel" {
 		t.Errorf("second artists = %v", second.Artists)
 	}
+	// Plain YouTube is videos, except a label's "- Topic" upload of the record.
+	if !first.Video || !second.Video {
+		t.Errorf("videos not marked as videos: %v, %v", first.Video, second.Video)
+	}
 
 	args, err := os.ReadFile(record)
 	if err != nil {

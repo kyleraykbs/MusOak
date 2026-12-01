@@ -169,7 +169,7 @@ func bestLooseHit(want Candidate, hits []hitFrom) (*hitFrom, float64) {
 		if score < LooseThreshold {
 			continue
 		}
-		if ranked := score + rankBonus(hit.rank); best == nil || ranked > bestRank {
+		if ranked := score + rankBonus(hit.rank) - 1.6*videoPenalty(hit.track); best == nil || ranked > bestRank {
 			best, bestScore, bestRank = hit, score, ranked
 		}
 	}

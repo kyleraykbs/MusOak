@@ -270,6 +270,10 @@ func (e ytdlpEntry) track() (provider.Track, bool) {
 	if artist := firstNonEmpty(e.Uploader, e.Channel); artist != "" {
 		track.Artists = []string{artist}
 	}
+	// Plain YouTube is videos. The one kind that is the record itself is a
+	// label's "Artist - Topic" upload of the official audio; anything else
+	// may carry a video's intro and skits.
+	track.Video = !strings.HasSuffix(strings.TrimSpace(firstNonEmpty(e.Channel, e.Uploader)), "- Topic")
 	if e.Duration != nil {
 		track.DurationMs = int64(*e.Duration * 1000)
 	}
