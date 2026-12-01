@@ -404,3 +404,17 @@ func TestNumbersInTitlesChooseTheRightMovement(t *testing.T) {
 		t.Fatalf("a title without numbers was moved by %.2f", got)
 	}
 }
+
+// A fan upload on plain YouTube names the artist in its title and is credited
+// to whoever uploaded it: the name in the title counts, so the actual
+// recording beats another choir's that happens to be the right length.
+func TestAnArtistNamedInAVideoTitleCounts(t *testing.T) {
+	want := Candidate{Title: "Up on the House Top", Artists: []string{"Don Janse Chorale & Children's Choir"}, DurationMs: 97_551}
+	upload := Candidate{Title: "Don Janse & his 60 Voice Children's Chorus - Up On the House Top", Artists: []string{"boyjohn"}, DurationMs: 95_000}
+	otherChoir := Candidate{Title: "Up On the House Top", Artists: []string{"Kids Holiday Singers"}, DurationMs: 102_000}
+	instrumental := Candidate{Title: "The Don Janse Children's Choir - Up on the Housetop (Instrumental)", Artists: []string{"Daniel Celano"}, DurationMs: 93_000}
+	up, other, instr := LooseScore(want, upload), LooseScore(want, otherChoir), LooseScore(want, instrumental)
+	if up < LooseThreshold || up <= other || up <= instr {
+		t.Fatalf("the upload of the recording scored %.2f, another choir %.2f, the instrumental %.2f", up, other, instr)
+	}
+}

@@ -101,6 +101,17 @@ func LooseScore(want, hit Candidate) float64 {
 	// length have to carry it.
 	artist := 0.5
 	wantWords, hitWords := artistWords(want.Artists), artistWords(hit.Artists)
+	// A fan upload names the artist in its title - "Don Janse & his 60 Voice
+	// Children's Chorus - Up On the House Top" - and the channel is whoever
+	// uploaded it. The artist's words in the title are as good as a credit.
+	for word := range tokens(collapse(accentFold.Replace(strings.ToLower(hit.Title)))) {
+		if wantWords[word] {
+			if hitWords == nil {
+				hitWords = map[string]bool{}
+			}
+			hitWords[word] = true
+		}
+	}
 	if len(wantWords) > 0 && len(hitWords) > 0 {
 		artist = containment(wantWords, hitWords)
 	}
