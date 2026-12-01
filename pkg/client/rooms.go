@@ -154,6 +154,36 @@ func (c *Client) CreateRoom(ctx context.Context, name, controls string) (*RoomCl
 	return &RoomClient{client: c, RoomID: out.Room.ID, MemberID: out.MemberID}, nil
 }
 
+// RoomOptions are what a room is created with; empty fields take the server's
+// defaults (everyone drives, hybrid, no password).
+type RoomOptions struct {
+	Name     string `json:"name,omitempty"`
+	Controls string `json:"controls,omitempty"`
+	// Mode is "speaker", "remote" or "hybrid".
+	Mode     string `json:"mode,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
+// Room modes.
+const (
+	ModeSpeaker = "speaker"
+	ModeRemote  = "remote"
+	ModeHybrid  = "hybrid"
+)
+
+// CreateRoomWith opens a room with the given options; the caller becomes its
+// host.
+func (c *Client) CreateRoomWith(ctx context.Context, options RoomOptions) (*RoomClient, error) {
+	var out roomEnvelope
+	if err := c.do(ctx, http.MethodPost, "/api/v1/rooms", options, &out); err != nil {
+		return nil, err
+	}
+	if out.MemberID != "" {
+		c.SetMemberID(out.MemberID)
+	}
+	return &RoomClient{client: c, RoomID: out.Room.ID, MemberID: out.MemberID}, nil
+}
+
 // JoinRoom joins a room, generating a guest identity when needed.
 func (c *Client) JoinRoom(ctx context.Context, roomID string) (*RoomClient, error) {
 	var out roomEnvelope
