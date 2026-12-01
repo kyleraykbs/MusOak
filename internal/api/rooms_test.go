@@ -103,7 +103,7 @@ func TestServerClockDrivesPlaybackOverHTTP(t *testing.T) {
 	roomID := created.Room.ID
 	// Somebody is listening, so the room plays to a listener and starts its
 	// queue. The socket is what a real client would hold open.
-	c.rooms.Connect(created.MemberID)
+	c.rooms.Connect(created.MemberID, "")
 	t.Cleanup(func() { c.rooms.Disconnect(created.MemberID) })
 
 	if joined := c.do(http.MethodPost, "/api/v1/rooms/"+roomID+"/join", bob, nil); joined.Code != http.StatusOK {

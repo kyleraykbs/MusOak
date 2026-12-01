@@ -2324,6 +2324,8 @@ paths:
                 password:
                   type: string
                   description: Optional; joining the room then requires it.
+                mode: { $ref: "#/components/schemas/RoomMode" }
+                keep: { $ref: "#/components/schemas/RoomKeep" }
       responses:
         "201":
           description: The room and the caller's member id.
@@ -2360,6 +2362,8 @@ paths:
                 password:
                   type: string
                   description: The room's password, when it has one.
+                place: { $ref: "#/components/schemas/RoomPlace" }
+                keep: { $ref: "#/components/schemas/RoomKeep" }
       responses:
         "200":
           description: The room and the caller's member id.
@@ -2386,17 +2390,20 @@ paths:
   /api/v1/rooms/{roomId}/members/{memberId}:
     delete:
       tags: [rooms]
-      summary: Drop an away member from the room
+      summary: Kick a member out of the room
       description: |
-        A member whose connection stays closed leaves the room, unless they
-        have songs queued: then they stay as `away`, their songs keep their
-        turns, and a `member_updated` event says so. They are here again the
-        moment they reconnect, and leave by themselves once their songs have
-        played. Until then the host may drop them, which takes their queued
-        songs with them; the song that is on plays to its end either way.
+        Only the host may, and anybody but themselves. The member's queued
+        songs go with them; the song that is on plays to its end. The
+        `member_left` event carries `kicked: true` and `by`, so the member's
+        own client can say it was not their doing. Nothing stops them joining
+        again.
 
-        Only the host may, and only a member who is away.
-      operationId: dropRoomMember
+        A member whose connection stays closed leaves the room by themselves
+        when they have nothing queued. With songs queued they stay as `away`
+        (a `member_updated` event) and their songs keep their turns, until
+        the songs have played, their keep policy gives them up, or the host
+        kicks them.
+      operationId: kickRoomMember
       parameters:
         - { $ref: "#/components/parameters/RoomID" }
         - name: memberId
@@ -2405,13 +2412,33 @@ paths:
           schema: { type: string }
       responses:
         "200": { $ref: "#/components/responses/RoomState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: That member is here, not away.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/rooms/{roomId}/me:
+    post:
+      tags: [rooms]
+      summary: Say where you are listening from and what to do with your songs
+      description: |
+        The caller's own settings in the room. A field left out is left as it
+        is, except that a `place` without a `keep` takes that place's usual
+        policy. Everybody hears the change as `member_updated`.
+      operationId: updateRoomMember
+      parameters: [{ $ref: "#/components/parameters/RoomID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                place: { $ref: "#/components/schemas/RoomPlace" }
+                keep: { $ref: "#/components/schemas/RoomKeep" }
+      responses:
+        "200": { $ref: "#/components/responses/RoomState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/rooms/{roomId}/queue:
     post:
@@ -2623,7 +2650,9 @@ paths:
       summary: Change the room's rules
       description: |
         Only the host may. A field left out is left as it is. Members hear the
-        change as a `room_updated` event carrying both settings.
+        change as a `room_updated` event carrying every setting. Changing the
+        mode to `speaker` or `remote` moves the members already in the room to
+        that mode's place and keep policy (a `member_updated` for each).
       operationId: updateRoomSettings
       parameters: [{ $ref: "#/components/parameters/RoomID" }]
       requestBody:
@@ -2635,6 +2664,7 @@ paths:
               properties:
                 controls: { type: string, enum: [host, everyone] }
                 autoSkip: { type: boolean }
+                mode: { $ref: "#/components/schemas/RoomMode" }
       responses:
         "200": { $ref: "#/components/responses/RoomState" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3392,6 +3422,31 @@ components:
         minVotersForSkip: { type: integer }
         voterFractionForSkip: { type: number, format: double }
 
+    RoomMode:
+      type: string
+      enum: [speaker, remote, hybrid]
+      description: |
+        What kind of gathering the room is. `speaker`: one room, one speaker -
+        the host's device plays and everybody else starts `here`. `remote`:
+        everybody elsewhere, each on their own device. `hybrid` (the default):
+        each member says which they are, and has no place until they do.
+    RoomPlace:
+      type: string
+      enum: [here, remote]
+      description: |
+        Where a member is listening from. `here` is in the room with the
+        speaker: a client mutes its own player. Saying a place without a keep
+        policy takes the place's usual one (`here`: `leave`, `remote`: `brief`).
+    RoomKeep:
+      type: string
+      enum: [always, leave, brief]
+      description: |
+        What becomes of a member's queued songs when the member goes. `always`
+        keeps them through a dropped connection and through Leave. `leave`
+        keeps them through a dropped connection and drops them on Leave.
+        `brief` drops them on Leave, and after three minutes away. The song
+        that is on plays out under all of them.
+
     RoomMember:
       type: object
       required: [id, name]
@@ -3415,6 +3470,8 @@ components:
             The member's connection dropped while they had songs queued. They
             are kept in the room with their queue, and are not counted among
             the people listening until they come back.
+        place: { $ref: "#/components/schemas/RoomPlace" }
+        keep: { $ref: "#/components/schemas/RoomKeep" }
 
     QueueItem:
       type: object
@@ -3470,6 +3527,7 @@ components:
         name: { type: string }
         host: { type: string }
         controls: { type: string, enum: [host, everyone] }
+        mode: { $ref: "#/components/schemas/RoomMode" }
         autoSkip:
           type: boolean
           description: Whether votes cast from members' saved ratings may skip a song. The host's to set.

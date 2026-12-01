@@ -1,5 +1,29 @@
 # Decisions
 
+## 2026-12-01 Rooms have a mode; members say where they are and what to do with their songs
+- Decision: a room has `mode` - `speaker`, `remote` or `hybrid` (default),
+  set at creation and by the host in `settings`. A member has `place` (`here`
+  with the speaker, or `remote`) and `keep` (`always`, `leave`, `brief`),
+  settable on join and through `POST /rooms/{id}/me`. Speaker rooms start
+  members `here`/`leave`, remote rooms `remote`/`brief`, hybrid rooms leave
+  `place` empty for the client to ask (treated as `brief` meanwhile; the host
+  is `here`). `brief` drops an away member's songs after `awayDropAfter` (3
+  minutes); `leave` and `always` wait as long as it takes. Leave drops the
+  songs at once except under `always`, where a member with songs queued
+  becomes away (`member_updated` with `left: true`). The host may kick anyone
+  but themselves (`Drop` became `Kick`; `member_left` carries `kicked`, `by`).
+  A socket only brings an away member back in the room it is for
+  (`Connect(memberID, roomID)`). Muting is the client's: the server only
+  carries `place`.
+- Why: Kyle's two cases - people in one room around one speaker, whose phones
+  lock and must not lose their songs or play out loud, and people each
+  somewhere else, where somebody gone three minutes has gone - plus a per-person
+  choice and a hybrid that asks. His words: "hold my spot/keep my songs even if
+  I leave, drop my songs if I leave manually, and drop my songs after 3 minutes".
+  My reading of the third: Leave still drops at once, as his remote-mode
+  description says.
+- Reversible: yes.
+
 ## 2026-12-01 A member who drops out with songs queued is away, not gone
 - Decision: when a member's last socket has stayed closed for the grace, a
   member with nothing queued leaves as before; one with songs queued (the song

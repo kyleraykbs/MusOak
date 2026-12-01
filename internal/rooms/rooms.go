@@ -27,8 +27,73 @@ var (
 	ErrInvalidSeek    = errors.New("seek position must not be negative")
 	ErrInvalidControl = errors.New("controls must be \"host\" or \"everyone\"")
 	ErrNoSuchMember   = errors.New("nobody by that id is in this room")
-	ErrMemberPresent  = errors.New("that member is still here; only somebody away can be dropped")
+	ErrKickSelf       = errors.New("the host cannot kick themselves; leave the room instead")
+	ErrInvalidMode    = errors.New("mode must be \"speaker\", \"remote\" or \"hybrid\"")
+	ErrInvalidPlace   = errors.New("place must be \"here\" or \"remote\"")
+	ErrInvalidKeep    = errors.New("keep must be \"always\", \"leave\" or \"brief\"")
 )
+
+// Mode is what kind of gathering a room is, which decides how the people who
+// join it start out.
+type Mode string
+
+// Room modes.
+const (
+	// ModeSpeaker is one room, one speaker: the host's device plays, everybody
+	// else's is muted, and what they queue stays through a dropped connection.
+	ModeSpeaker Mode = "speaker"
+	// ModeRemote is everybody somewhere else, each hearing it on their own
+	// device; somebody gone for a few minutes has left, and their songs with
+	// them.
+	ModeRemote Mode = "remote"
+	// ModeHybrid is some of each: every member says which they are.
+	ModeHybrid Mode = "hybrid"
+)
+
+func validMode(mode Mode) bool {
+	return mode == ModeSpeaker || mode == ModeRemote || mode == ModeHybrid
+}
+
+// Place is where a member is listening from, relative to the room's speaker.
+type Place string
+
+// Places. The empty place is a member of a hybrid room who has not said yet.
+const (
+	PlaceHere   Place = "here"
+	PlaceRemote Place = "remote"
+)
+
+// Keep is what becomes of a member's queued songs when the member goes.
+type Keep string
+
+// Keep policies. The song that is on is the room's and plays out under all of
+// them.
+const (
+	// KeepAlways holds the member's place: their songs stay through a dropped
+	// connection and through Leave alike, until they have played or the host
+	// kicks the member.
+	KeepAlways Keep = "always"
+	// KeepLeave keeps the songs through a dropped connection for as long as it
+	// takes, and drops them when the member presses Leave.
+	KeepLeave Keep = "leave"
+	// KeepBrief drops the songs when the member presses Leave, and once they
+	// have been gone for awayDropAfter.
+	KeepBrief Keep = "brief"
+)
+
+func validKeep(keep Keep) bool {
+	return keep == KeepAlways || keep == KeepLeave || keep == KeepBrief
+}
+
+// keepFor is the policy a place starts a member on: somebody in the room with
+// the speaker is still at the party when their phone locks, and somebody
+// elsewhere who has gone quiet has most likely gone.
+func keepFor(place Place) Keep {
+	if place == PlaceHere {
+		return KeepLeave
+	}
+	return KeepBrief
+}
 
 // Controls decides who may drive a room.
 type Controls string
@@ -61,6 +126,14 @@ type Member struct {
 	// off behind its lock screen does not take its songs out of the room; they
 	// are simply not counted among the people here until they return.
 	Away bool `json:"away,omitempty"`
+	// Place is where the member is listening from: "here", in the room with
+	// the speaker, where their own device stays muted, or "remote". Empty in a
+	// hybrid room until they have said.
+	Place Place `json:"place,omitempty"`
+	// Keep is what becomes of their queued songs when they go.
+	Keep Keep `json:"keep,omitempty"`
+	// awaySinceMs is when they went away, for the policy that waits.
+	awaySinceMs int64
 }
 
 // QueueItem is one entry of a member's queue: the row the queue lists and the
@@ -119,6 +192,7 @@ type room struct {
 	name     string
 	host     string
 	controls Controls
+	mode     Mode
 	// autoSkip lets the members' saved ratings, cast for them as a song
 	// starts, skip it. The host's to set; a vote a member presses always counts.
 	autoSkip    bool
@@ -184,6 +258,7 @@ type Snapshot struct {
 	Name        string                 `json:"name"`
 	Host        string                 `json:"host"`
 	Controls    Controls               `json:"controls"`
+	Mode        Mode                   `json:"mode"`
 	AutoSkip    bool                   `json:"autoSkip"`
 	CreatedAtMs int64                  `json:"createdAtMs"`
 	Members     []Member               `json:"members"`
@@ -252,6 +327,9 @@ type Manager struct {
 	// idleAfter is how long a room may go without making progress before it
 	// closes itself. A field for the same reason as grace.
 	idleAfter time.Duration
+	// awayDropAfter is how long a member on the "brief" policy may be away
+	// before their songs are dropped. A field for the same reason.
+	awayDropAfter time.Duration
 
 	logger *slog.Logger
 	bus    *Bus
@@ -285,6 +363,12 @@ const socketGrace = 10 * time.Second
 // is not one to close under them.
 const idleRoomAfter = 2 * time.Hour
 
+// awayDropAfter is how long a member who asked for it is waited for before
+// their queued songs are dropped: long enough for a tab that reloaded or a
+// phone that changed networks, short enough that a remote room is not left
+// playing the songs of somebody who went to bed.
+const awayDropAfter = 3 * time.Minute
+
 // NewManager returns a room manager. The store is what queue rows read their
 // titles and artwork from, and what votes are kept in.
 func NewManager(cfg *config.Config, st Store, logger *slog.Logger) *Manager {
@@ -292,22 +376,25 @@ func NewManager(cfg *config.Config, st Store, logger *slog.Logger) *Manager {
 		logger = slog.Default()
 	}
 	return &Manager{
-		rooms:       make(map[string]*room),
-		connections: make(map[string]int),
-		leaving:     make(map[string]*leaveTimer),
-		cfg:         cfg,
-		logger:      logger,
-		bus:         NewBus(),
-		clock:       realClock{},
-		store:       st,
-		grace:       socketGrace,
-		idleAfter:   idleRoomAfter,
+		rooms:         make(map[string]*room),
+		connections:   make(map[string]int),
+		leaving:       make(map[string]*leaveTimer),
+		cfg:           cfg,
+		logger:        logger,
+		bus:           NewBus(),
+		clock:         realClock{},
+		store:         st,
+		grace:         socketGrace,
+		idleAfter:     idleRoomAfter,
+		awayDropAfter: awayDropAfter,
 	}
 }
 
 // Connect records that a member has an event socket open, and cancels a leave
-// that was waiting on the old one.
-func (m *Manager) Connect(memberID string) {
+// that was waiting on the old one. roomID is the room the socket follows, or
+// empty for one that follows them all: an away member is back in the room
+// their socket is for, not in one they left their songs in and walked out of.
+func (m *Manager) Connect(memberID, roomID string) {
 	if memberID == "" {
 		return
 	}
@@ -319,7 +406,7 @@ func (m *Manager) Connect(memberID string) {
 	}
 	m.connections[memberID]++
 	for _, id := range m.roomOrder {
-		if room, ok := m.rooms[id]; ok {
+		if room, ok := m.rooms[id]; ok && (roomID == "" || roomID == id) {
 			m.backLocked(room, memberID)
 		}
 	}
@@ -333,6 +420,7 @@ func (m *Manager) backLocked(room *room, memberID string) {
 		return
 	}
 	member.Away = false
+	member.awaySinceMs = 0
 	m.logger.Info("room member back", "room", room.id, "member", memberID)
 	m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
 	if !m.takeHostLocked(room, *member) {
@@ -346,8 +434,9 @@ func (m *Manager) backLocked(room *room, memberID string) {
 // away, songs and all: phones drop their connection behind a lock screen while
 // their owner is still listening, and a queue that vanishes each time that
 // happens is a queue nobody can rely on. An away member leaves when their songs
-// have played out (see tickRoomLocked), when the host drops them (see Drop),
-// or when the room is closed for having nobody here.
+// have played out, when they asked to be waited for only briefly and that time
+// is up (both in tickRoomLocked), when the host kicks them (see Kick), or when
+// the room is closed for having nobody here.
 func (m *Manager) lapsedLocked(room *room, memberID string) {
 	member, ok := room.members[memberID]
 	if !ok {
@@ -361,7 +450,9 @@ func (m *Manager) lapsedLocked(room *room, memberID string) {
 		return
 	}
 	member.Away = true
-	m.logger.Info("room member away", "room", room.id, "member", memberID, "queued", len(room.queues[memberID]))
+	member.awaySinceMs = m.nowMsLocked()
+	m.logger.Info("room member away", "room", room.id, "member", memberID,
+		"queued", len(room.queues[memberID]), "keep", member.Keep)
 	m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
 	// A room led by somebody who is not here is a room nobody can drive.
 	m.promoteHostLocked(room)
@@ -526,10 +617,16 @@ func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 	}
 
 	// An away member is kept for their songs. Once those have played out there
-	// is nothing left to keep them for.
+	// is nothing left to keep them for, and one who asked to be waited for only
+	// briefly has been.
 	for _, memberID := range append([]string(nil), room.order...) {
 		member, ok := room.members[memberID]
-		if !ok || !member.Away || len(room.queues[memberID]) > 0 {
+		if !ok || !member.Away {
+			continue
+		}
+		waitedOut := member.Keep == KeepBrief && member.awaySinceMs > 0 &&
+			nowMs-member.awaySinceMs >= m.awayDropAfter.Milliseconds()
+		if len(room.queues[memberID]) > 0 && !waitedOut {
 			continue
 		}
 		m.leaveLocked(room, memberID)
@@ -610,11 +707,38 @@ func (m *Manager) nowMsLocked() int64 { return m.clock.Now().UnixMilli() }
 // Create opens a room with host as its first member. The password is kept in
 // memory only; empty means anyone may join.
 func (m *Manager) Create(name string, controls Controls, password string, host Member) (*Snapshot, error) {
+	return m.CreateRoom(CreateOptions{Name: name, Controls: controls, Password: password}, host)
+}
+
+// CreateOptions are what a room is made with. Empty fields take the defaults:
+// everyone drives, no password, hybrid.
+type CreateOptions struct {
+	Name     string
+	Controls Controls
+	Password string
+	Mode     Mode
+}
+
+// CreateRoom is Create with every option.
+func (m *Manager) CreateRoom(options CreateOptions, host Member) (*Snapshot, error) {
+	name, controls, password, mode := options.Name, options.Controls, options.Password, options.Mode
 	if controls == "" {
 		controls = ControlsEveryone
 	}
 	if controls != ControlsHost && controls != ControlsEveryone {
 		return nil, ErrInvalidControl
+	}
+	if mode == "" {
+		mode = ModeHybrid
+	}
+	if !validMode(mode) {
+		return nil, ErrInvalidMode
+	}
+	if host.Place != "" && host.Place != PlaceHere && host.Place != PlaceRemote {
+		return nil, ErrInvalidPlace
+	}
+	if host.Keep != "" && !validKeep(host.Keep) {
+		return nil, ErrInvalidKeep
 	}
 
 	m.mu.Lock()
@@ -625,8 +749,11 @@ func (m *Manager) Create(name string, controls Controls, password string, host M
 		name = "room " + id[:8]
 	}
 	host.JoinedAtMs = m.nowMsLocked()
+	host.Away, host.awaySinceMs = false, 0
+	settleMember(mode, &host, true)
 	room := &room{
 		id:             id,
+		mode:           mode,
 		name:           name,
 		host:           host.ID,
 		owner:          ownerIdentity(host),
@@ -645,8 +772,28 @@ func (m *Manager) Create(name string, controls Controls, password string, host M
 	m.roomOrder = append(m.roomOrder, id)
 
 	m.publishLocked(room, EventMemberJoined, map[string]any{"member": host, "memberCount": 1})
-	m.logger.Info("room created", "room", id, "host", host.ID, "controls", controls)
+	m.logger.Info("room created", "room", id, "host", host.ID, "controls", controls, "mode", mode)
 	return m.snapshotLocked(room), nil
+}
+
+// settleMember fills in where a member is and what becomes of their songs,
+// for whatever they did not say themselves. The room's mode decides: in a
+// speaker room everybody is with the speaker, in a remote one nobody is, and a
+// hybrid room asks - so a member there has no place until they answer, and is
+// treated as remote meanwhile. The host of a room with a speaker is the one
+// who has it.
+func settleMember(mode Mode, member *Member, host bool) {
+	if member.Place == "" {
+		switch {
+		case mode == ModeRemote:
+			member.Place = PlaceRemote
+		case mode == ModeSpeaker || host:
+			member.Place = PlaceHere
+		}
+	}
+	if member.Keep == "" {
+		member.Keep = keepFor(member.Place)
+	}
 }
 
 // List returns every room, oldest first.
@@ -686,7 +833,7 @@ func (m *Manager) OpenTo(roomID, memberID string) bool {
 // knock - and none of who they are or what they are playing.
 func (s Snapshot) Redacted() Snapshot {
 	return Snapshot{
-		ID: s.ID, Name: s.Name, Controls: s.Controls, CreatedAtMs: s.CreatedAtMs,
+		ID: s.ID, Name: s.Name, Controls: s.Controls, Mode: s.Mode, CreatedAtMs: s.CreatedAtMs,
 		MemberCount: s.MemberCount, HasPassword: s.HasPassword,
 		ServerNowMs: s.ServerNowMs, Seq: s.Seq, Skip: s.Skip,
 		Members: []Member{}, Queues: map[string][]QueueItem{}, MasterQueue: []QueueItem{},
@@ -820,7 +967,25 @@ func (m *Manager) Join(roomID string, member Member, password, supersedes string
 	if room.password != "" && subtle.ConstantTimeCompare([]byte(room.password), []byte(password)) != 1 {
 		return nil, ErrWrongPassword
 	}
-	_, known := room.members[member.ID]
+	if member.Place != "" && member.Place != PlaceHere && member.Place != PlaceRemote {
+		return nil, ErrInvalidPlace
+	}
+	if member.Keep != "" && !validKeep(member.Keep) {
+		return nil, ErrInvalidKeep
+	}
+	member.Away, member.awaySinceMs = false, 0
+	before, known := room.members[member.ID]
+	if known {
+		// Somebody already in the room is who they were: what they said about
+		// where they are and what to do with their songs stands unless this
+		// join says otherwise.
+		if member.Place == "" {
+			member.Place = before.Place
+		}
+		if member.Keep == "" {
+			member.Keep = before.Keep
+		}
+	}
 	if !known {
 		room.order = append(room.order, member.ID)
 		room.queues[member.ID] = []QueueItem{}
@@ -873,6 +1038,7 @@ func (m *Manager) Join(roomID string, member Member, password, supersedes string
 		}
 	}
 	member.JoinedAtMs = m.nowMsLocked()
+	settleMember(room.mode, &member, room.host == member.ID)
 	room.members[member.ID] = &member
 	// The room belongs to its owner, so a host who stepped out and came back
 	// leads it again rather than sitting in their own room as a guest.
@@ -893,6 +1059,11 @@ func (m *Manager) Join(roomID string, member Member, password, supersedes string
 
 // Leave removes a member. A room without members is closed; a room without its
 // host promotes the longest-standing member.
+//
+// A member who asked for their place to be held (KeepAlways) and has songs
+// queued does not take them along: they become away, as if their connection
+// had dropped, and every device of theirs is told they left. They are out of
+// the room in every way that matters to them, and their songs keep their turns.
 func (m *Manager) Leave(roomID, memberID string) (*Snapshot, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -901,14 +1072,35 @@ func (m *Manager) Leave(roomID, memberID string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := room.members[memberID]; !ok {
+	member, ok := room.members[memberID]
+	if !ok {
 		return nil, ErrMemberNotFound
+	}
+	if member.Keep == KeepAlways && len(room.queues[memberID]) > 0 && m.presentLocked(room) > 1 {
+		member.Away = true
+		member.awaySinceMs = m.nowMsLocked()
+		if room.current != nil {
+			delete(room.current.votes, memberID)
+		}
+		m.logger.Info("room member left, place held", "room", room.id, "member", memberID,
+			"queued", len(room.queues[memberID]))
+		m.publishLocked(room, EventMemberUpdated, map[string]any{
+			"member": *member, "memberCount": len(room.members), "left": true,
+		})
+		m.promoteHostLocked(room)
+		return m.snapshotLocked(room), nil
 	}
 	return m.leaveLocked(room, memberID), nil
 }
 
 // leaveLocked is Leave's body, for callers that already hold the lock.
 func (m *Manager) leaveLocked(room *room, memberID string) *Snapshot {
+	return m.removeLocked(room, memberID, nil)
+}
+
+// removeLocked takes a member out of the room. `why` is added to the
+// member_left event, for a leave that was not the member's own doing.
+func (m *Manager) removeLocked(room *room, memberID string, why map[string]any) *Snapshot {
 	delete(room.members, memberID)
 	room.order = removeString(room.order, memberID)
 	// A member who leaves takes their queue with them. The song that is on is
@@ -918,7 +1110,11 @@ func (m *Manager) leaveLocked(room *room, memberID string) *Snapshot {
 	if room.current != nil {
 		delete(room.current.votes, memberID)
 	}
-	m.publishLocked(room, EventMemberLeft, map[string]any{"memberId": memberID, "memberCount": len(room.members)})
+	left := map[string]any{"memberId": memberID, "memberCount": len(room.members)}
+	for key, value := range why {
+		left[key] = value
+	}
+	m.publishLocked(room, EventMemberLeft, left)
 	m.publishLocked(room, EventQueueUpdated, queueDataLocked(room, memberID))
 
 	if len(room.members) == 0 {
@@ -933,11 +1129,12 @@ func (m *Manager) leaveLocked(room *room, memberID string) *Snapshot {
 	return m.snapshotLocked(room)
 }
 
-// Drop takes an away member out of the room, and their queue with them. It is
-// the host's to do: an away member's songs keep their turns, and when it is
-// clear they are not coming back somebody has to be able to say so. A member
-// who is here is not dropped - they can leave for themselves.
-func (m *Manager) Drop(roomID, memberID, targetID string) (*Snapshot, error) {
+// Kick takes a member out of the room, and their queue with them. It is the
+// host's to do, to anybody but themselves: somebody away whose songs are still
+// taking turns, or somebody here who should not be. The song that is on plays
+// out. Nothing stops a kicked member joining again; a room that wants to keep
+// people out has a password.
+func (m *Manager) Kick(roomID, memberID, targetID string) (*Snapshot, error) {
 	m.mu.Lock()
 	defer m.unlock()
 
@@ -951,16 +1148,59 @@ func (m *Manager) Drop(roomID, memberID, targetID string) (*Snapshot, error) {
 	if memberID != room.host {
 		return nil, ErrForbidden
 	}
-	target, ok := room.members[targetID]
-	if !ok {
+	if targetID == memberID {
+		return nil, ErrKickSelf
+	}
+	if _, ok := room.members[targetID]; !ok {
 		return nil, ErrNoSuchMember
 	}
-	if !target.Away {
-		return nil, ErrMemberPresent
-	}
-	m.logger.Info("room member dropped", "room", room.id, "member", targetID, "by", memberID)
+	m.logger.Info("room member kicked", "room", room.id, "member", targetID, "by", memberID)
 	m.touchedLocked(room)
-	return m.leaveLocked(room, targetID), nil
+	return m.removeLocked(room, targetID, map[string]any{"kicked": true, "by": memberID}), nil
+}
+
+// MemberSettings are what a member may change about themselves in a room. A
+// nil field is left as it is.
+type MemberSettings struct {
+	Place *Place `json:"place,omitempty"`
+	Keep  *Keep  `json:"keep,omitempty"`
+}
+
+// UpdateMember changes where a member says they are and what becomes of their
+// queued songs when they go. Saying where they are without saying what to do
+// with the songs takes that place's usual answer.
+func (m *Manager) UpdateMember(roomID, memberID string, settings MemberSettings) (*Snapshot, error) {
+	if settings.Place != nil && *settings.Place != PlaceHere && *settings.Place != PlaceRemote {
+		return nil, ErrInvalidPlace
+	}
+	if settings.Keep != nil && !validKeep(*settings.Keep) {
+		return nil, ErrInvalidKeep
+	}
+	m.mu.Lock()
+	defer m.unlock()
+
+	room, err := m.roomLocked(roomID)
+	if err != nil {
+		return nil, err
+	}
+	member, ok := room.members[memberID]
+	if !ok {
+		return nil, ErrMemberNotFound
+	}
+	before := *member
+	if settings.Place != nil {
+		member.Place = *settings.Place
+		if settings.Keep == nil {
+			member.Keep = keepFor(member.Place)
+		}
+	}
+	if settings.Keep != nil {
+		member.Keep = *settings.Keep
+	}
+	if before.Place != member.Place || before.Keep != member.Keep {
+		m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
+	}
+	return m.snapshotLocked(room), nil
 }
 
 // queueSource is everything a queue row shows about one track, read before the
@@ -1534,6 +1774,7 @@ func (m *Manager) persistVote(ctx context.Context, vote store.Vote) {
 type Settings struct {
 	Controls *Controls `json:"controls,omitempty"`
 	AutoSkip *bool     `json:"autoSkip,omitempty"`
+	Mode     *Mode     `json:"mode,omitempty"`
 }
 
 // UpdateSettings changes who may drive the room and whether saved ratings may
@@ -1542,6 +1783,9 @@ type Settings struct {
 func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*Snapshot, error) {
 	if settings.Controls != nil && *settings.Controls != ControlsHost && *settings.Controls != ControlsEveryone {
 		return nil, ErrInvalidControl
+	}
+	if settings.Mode != nil && !validMode(*settings.Mode) {
+		return nil, ErrInvalidMode
 	}
 	m.mu.Lock()
 	defer m.unlock()
@@ -1558,6 +1802,11 @@ func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*S
 	}
 	m.touchedLocked(room)
 	changed := false
+	modeChanged := settings.Mode != nil && *settings.Mode != room.mode
+	if modeChanged {
+		room.mode = *settings.Mode
+		changed = true
+	}
 	if settings.Controls != nil && *settings.Controls != room.controls {
 		room.controls = *settings.Controls
 		changed = true
@@ -1568,10 +1817,28 @@ func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*S
 	}
 	if changed {
 		m.logger.Info("room settings changed", "room", room.id, "by", memberID,
-			"controls", room.controls, "auto_skip", room.autoSkip)
+			"controls", room.controls, "auto_skip", room.autoSkip, "mode", room.mode)
 		m.publishLocked(room, EventRoomUpdated, map[string]any{
-			"controls": room.controls, "autoSkip": room.autoSkip,
+			"controls": room.controls, "autoSkip": room.autoSkip, "mode": room.mode,
 		})
+	}
+	if modeChanged && room.mode != ModeHybrid {
+		// A speaker room or a remote room is one answer for everybody, so the
+		// people already in it are moved to it: their devices mute or unmute to
+		// match. A hybrid room leaves everybody as they are - they have already
+		// said, or are about to be asked.
+		for _, id := range room.order {
+			member, ok := room.members[id]
+			if !ok {
+				continue
+			}
+			before := *member
+			member.Place, member.Keep = "", ""
+			settleMember(room.mode, member, false)
+			if before.Place != member.Place || before.Keep != member.Keep {
+				m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
+			}
+		}
 	}
 	return m.snapshotLocked(room), nil
 }
@@ -1768,6 +2035,7 @@ func (m *Manager) snapshotLocked(room *room) *Snapshot {
 		Name:        room.name,
 		Host:        room.host,
 		Controls:    room.controls,
+		Mode:        room.mode,
 		AutoSkip:    room.autoSkip,
 		CreatedAtMs: room.createdAtMs,
 		Members:     make([]Member, 0, len(room.order)),

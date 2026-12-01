@@ -122,7 +122,7 @@ func (f *fixture) get(roomID string) *Snapshot {
 
 // attach gives a member a live event socket: the room plays to a listener and
 // the tick is willing to move it on.
-func (f *fixture) attach(memberID string) { f.m.Connect(memberID) }
+func (f *fixture) attach(memberID string) { f.m.Connect(memberID, "") }
 
 // detach takes a member's last socket away, leaving them a member: a listener
 // whose tab closed, not somebody who left.
@@ -1023,7 +1023,7 @@ func TestDisconnectGraceLeavesRooms(t *testing.T) {
 	}
 
 	// A socket closing is not a leave until the grace has passed.
-	f.m.Connect("bob")
+	f.m.Connect("bob", "")
 	f.m.Disconnect("bob")
 	if !hasMember("bob") {
 		t.Fatal("the member left the moment the socket closed")
@@ -1036,8 +1036,8 @@ func TestDisconnectGraceLeavesRooms(t *testing.T) {
 	if _, err := f.m.Join(room.ID, guest("bob"), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	f.m.Connect("bob")
-	f.m.Connect("bob")
+	f.m.Connect("bob", "")
+	f.m.Connect("bob", "")
 	f.m.Disconnect("bob")
 	time.Sleep(50 * time.Millisecond)
 	if !hasMember("bob") {
@@ -1434,7 +1434,7 @@ func TestRoomMovesOnWhenTheOnlyMemberWhoCouldPlayLeaves(t *testing.T) {
 // does when it lets go of its connection behind the lock screen.
 func (f *fixture) dropOut(roomID, memberID string) {
 	f.t.Helper()
-	f.m.Connect(memberID)
+	f.m.Connect(memberID, "")
 	f.m.Disconnect(memberID)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1552,9 +1552,9 @@ func TestAnAwayMemberLeavesWhenTheirSongsHavePlayed(t *testing.T) {
 	}
 }
 
-// The host can drop somebody who is away. Their queued songs go with them; the
+// The host can kick somebody who is away. Their queued songs go with them; the
 // song that is on is the room's and plays to its end.
-func TestTheHostDropsAnAwayMember(t *testing.T) {
+func TestTheHostKicksAnAwayMember(t *testing.T) {
 	f := newFixture(t, nil)
 	room := f.create("party", ControlsEveryone, "", guest("kyle"))
 	for _, id := range []string{"mum", "dad"} {
@@ -1567,20 +1567,19 @@ func TestTheHostDropsAnAwayMember(t *testing.T) {
 	on, later := f.track("on", 100_000), f.track("later", 100_000)
 	f.enqueue(room.ID, "mum", on.ID, later.ID)
 
-	// Somebody who is here is not dropped, and it is the host's to do.
-	if _, err := f.m.Drop(room.ID, "kyle", "mum"); !errors.Is(err, ErrMemberPresent) {
-		t.Fatalf("dropping a member who is here: %v", err)
-	}
 	f.dropOut(room.ID, "mum")
-	if _, err := f.m.Drop(room.ID, "dad", "mum"); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("a member who is not the host dropping somebody: %v", err)
+	if _, err := f.m.Kick(room.ID, "dad", "mum"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a member who is not the host kicking somebody: %v", err)
 	}
-	if _, err := f.m.Drop(room.ID, "kyle", "nobody"); !errors.Is(err, ErrNoSuchMember) {
-		t.Fatalf("dropping a stranger: %v", err)
+	if _, err := f.m.Kick(room.ID, "kyle", "nobody"); !errors.Is(err, ErrNoSuchMember) {
+		t.Fatalf("kicking a stranger: %v", err)
+	}
+	if _, err := f.m.Kick(room.ID, "kyle", "kyle"); !errors.Is(err, ErrKickSelf) {
+		t.Fatalf("the host kicking themselves: %v", err)
 	}
 
 	f.advance(10 * time.Second)
-	snap, err := f.m.Drop(room.ID, "kyle", "mum")
+	snap, err := f.m.Kick(room.ID, "kyle", "mum")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1681,5 +1680,287 @@ func TestARoomOfOnlyAwayMembersClosesAfterTheIdleWindow(t *testing.T) {
 	f.advance(6 * time.Minute)
 	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
 		t.Fatalf("a room nobody is in stayed open: %v", err)
+	}
+}
+
+// What kind of gathering a room is decides how the people in it start out.
+func TestARoomsModeSettlesWhereItsMembersAreAndWhatBecomesOfTheirSongs(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, tc := range []struct {
+		mode                  Mode
+		hostPlace, guestPlace Place
+		hostKeep, guestKeep   Keep
+	}{
+		{ModeSpeaker, PlaceHere, PlaceHere, KeepLeave, KeepLeave},
+		{ModeRemote, PlaceRemote, PlaceRemote, KeepBrief, KeepBrief},
+		// A hybrid room asks, so a member has no place until they answer.
+		{"", PlaceHere, "", KeepLeave, KeepBrief},
+	} {
+		room, err := f.m.CreateRoom(CreateOptions{Name: "r", Mode: tc.mode}, guest("host"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.mode == "" && room.Mode != ModeHybrid {
+			t.Fatalf("default mode = %q, want hybrid", room.Mode)
+		}
+		snap, err := f.m.Join(room.ID, guest("mum"), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, mum := memberOf(snap, "host"), memberOf(snap, "mum")
+		if host.Place != tc.hostPlace || host.Keep != tc.hostKeep {
+			t.Errorf("%q host = %q/%q, want %q/%q", room.Mode, host.Place, host.Keep, tc.hostPlace, tc.hostKeep)
+		}
+		if mum.Place != tc.guestPlace || mum.Keep != tc.guestKeep {
+			t.Errorf("%q member = %q/%q, want %q/%q", room.Mode, mum.Place, mum.Keep, tc.guestPlace, tc.guestKeep)
+		}
+	}
+	if _, err := f.m.CreateRoom(CreateOptions{Mode: "party"}, guest("host")); !errors.Is(err, ErrInvalidMode) {
+		t.Fatalf("an unknown mode: %v", err)
+	}
+}
+
+// A member says where they are, and that answers what to do with their songs
+// unless they say that too. A re-join does not forget either.
+func TestAMemberSaysWhereTheyAreAndWhatToDoWithTheirSongs(t *testing.T) {
+	f := newFixture(t, nil)
+	room := f.create("party", ControlsEveryone, "", guest("kyle"))
+	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+
+	here := PlaceHere
+	snap, err := f.m.UpdateMember(room.ID, "mum", MemberSettings{Place: &here})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum.Place != PlaceHere || mum.Keep != KeepLeave {
+		t.Fatalf("mum = %q/%q, want here/leave", mum.Place, mum.Keep)
+	}
+	updated := waitEvent(t, events, EventMemberUpdated)
+	if member, _ := updated.Data.(map[string]any)["member"].(Member); member.Place != PlaceHere {
+		t.Fatalf("member_updated = %+v", updated.Data)
+	}
+	always := KeepAlways
+	if snap, err = f.m.UpdateMember(room.ID, "mum", MemberSettings{Keep: &always}); err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum.Place != PlaceHere || mum.Keep != KeepAlways {
+		t.Fatalf("mum = %q/%q, want here/always", mum.Place, mum.Keep)
+	}
+	// Coming back through a re-join, as a reconnecting page does.
+	if snap, err = f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum.Place != PlaceHere || mum.Keep != KeepAlways {
+		t.Fatalf("mum after a re-join = %q/%q, want what she said kept", mum.Place, mum.Keep)
+	}
+	// And a join can say it in one go.
+	if snap, err = f.m.Join(room.ID, Member{ID: "dad", Name: "dad", Place: PlaceRemote}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if dad := memberOf(snap, "dad"); dad.Place != PlaceRemote || dad.Keep != KeepBrief {
+		t.Fatalf("dad = %q/%q, want remote/brief", dad.Place, dad.Keep)
+	}
+	bad := Place("moon")
+	if _, err := f.m.UpdateMember(room.ID, "mum", MemberSettings{Place: &bad}); !errors.Is(err, ErrInvalidPlace) {
+		t.Fatalf("an unknown place: %v", err)
+	}
+	if _, err := f.m.UpdateMember(room.ID, "stranger", MemberSettings{Place: &here}); !errors.Is(err, ErrMemberNotFound) {
+		t.Fatalf("a stranger's settings: %v", err)
+	}
+}
+
+// Somebody listening from elsewhere who has been gone three minutes has gone,
+// and their songs with them - except the one that is on.
+func TestARemoteMemberGoneForAFewMinutesLosesTheirSongs(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "far", Mode: ModeRemote}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	on, later := f.track("on", 600_000), f.track("later", 100_000)
+	f.enqueue(room.ID, "mum", on.ID, later.ID)
+	f.dropOut(room.ID, "mum")
+
+	f.advance(2 * time.Minute)
+	snap := f.get(room.ID)
+	if memberOf(snap, "mum") == nil || len(snap.Queues["mum"]) != 2 {
+		t.Fatalf("mum was dropped before her three minutes were up: %+v", snap.Members)
+	}
+	f.advance(61 * time.Second)
+	snap = f.get(room.ID)
+	if memberOf(snap, "mum") != nil {
+		t.Fatal("mum is still in the room after three minutes away")
+	}
+	if len(snap.MasterQueue) != 0 {
+		t.Fatalf("order = %+v, want her waiting song gone", snap.MasterQueue)
+	}
+	if snap.Current == nil || snap.Current.Item.TrackID != on.ID {
+		t.Fatalf("current = %+v, want the song that was on left playing", snap.Current)
+	}
+}
+
+// Somebody in the room with the speaker is still at the party however long
+// their phone has been asleep.
+func TestAMemberWithTheSpeakerIsWaitedForAsLongAsItTakes(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "lounge", Mode: ModeSpeaker}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	f.enqueue(room.ID, "mum", f.track("on", 3_600_000).ID, f.track("later", 100_000).ID)
+	f.dropOut(room.ID, "mum")
+	f.advance(30 * time.Minute)
+	snap := f.get(room.ID)
+	if mum := memberOf(snap, "mum"); mum == nil || !mum.Away || len(snap.Queues["mum"]) != 2 {
+		t.Fatalf("mum after half an hour away = %+v, want her and her songs kept", mum)
+	}
+	// Leave is her saying she has gone: the songs go at once.
+	f.attach("mum")
+	if _, err := f.m.Leave(room.ID, "mum"); err != nil {
+		t.Fatal(err)
+	}
+	snap = f.get(room.ID)
+	if memberOf(snap, "mum") != nil || len(snap.MasterQueue) != 0 {
+		t.Fatalf("after Leave: members %+v order %+v, want her and her waiting song gone", snap.Members, snap.MasterQueue)
+	}
+	if snap.Current == nil {
+		t.Fatal("leaving cut the song that was on")
+	}
+}
+
+// "Hold my place": Leave takes the member out and leaves their songs.
+func TestAMemberWhoAskedForTheirPlaceToBeHeldLeavesTheirSongsBehind(t *testing.T) {
+	f := newFixture(t, nil)
+	room := f.create("party", ControlsEveryone, "", guest("kyle"))
+	other := f.create("elsewhere", ControlsEveryone, "", guest("dad"))
+	if _, err := f.m.Join(room.ID, Member{ID: "mum", Name: "mum", Keep: KeepAlways}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	f.attach("mum")
+	f.enqueue(room.ID, "mum", f.track("on", 100_000).ID, f.track("later", 100_000).ID)
+
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+	snap, err := f.m.Leave(room.ID, "mum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum == nil || !mum.Away || len(snap.Queues["mum"]) != 2 {
+		t.Fatalf("mum after Leave = %+v, want her place held with both songs", mum)
+	}
+	left := waitEvent(t, events, EventMemberUpdated)
+	if data := left.Data.(map[string]any); data["left"] != true {
+		t.Fatalf("member_updated = %+v, want it to say she left", data)
+	}
+	// Her socket for some other room is not her coming back to this one.
+	f.m.Connect("mum", other.ID)
+	if mum := memberOf(f.get(room.ID), "mum"); mum == nil || !mum.Away {
+		t.Fatalf("a socket for another room brought her back: %+v", mum)
+	}
+	// However long she is gone, the songs wait; joining again is her return.
+	f.advance(10 * time.Minute)
+	if mum := memberOf(f.get(room.ID), "mum"); mum == nil {
+		t.Fatal("a held place was given up")
+	}
+	if snap, err = f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum.Away || mum.Keep != KeepAlways {
+		t.Fatalf("mum after joining again = %+v, want her here with her setting", mum)
+	}
+	// With nothing queued there is no place to hold.
+	if _, err := f.m.Clear(room.ID, "mum", "mum"); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(101 * time.Second)
+	if _, err := f.m.Leave(room.ID, "mum"); err != nil {
+		t.Fatal(err)
+	}
+	if memberOf(f.get(room.ID), "mum") != nil {
+		t.Fatal("a member with nothing queued was held in the room")
+	}
+}
+
+// The host can take anybody out, here or away, and the one taken out is told
+// it was not their own doing.
+func TestTheHostKicksAMemberWhoIsHere(t *testing.T) {
+	f := newFixture(t, nil)
+	room := f.create("party", ControlsEveryone, "", guest("kyle"))
+	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	f.attach("mum")
+	f.enqueue(room.ID, "mum", f.track("on", 100_000).ID, f.track("later", 100_000).ID)
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+
+	snap, err := f.m.Kick(room.ID, "kyle", "mum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memberOf(snap, "mum") != nil || len(snap.MasterQueue) != 0 {
+		t.Fatalf("after the kick: members %+v order %+v", snap.Members, snap.MasterQueue)
+	}
+	if snap.Current == nil {
+		t.Fatal("the kick cut the song that was on")
+	}
+	left := waitEvent(t, events, EventMemberLeft)
+	if data := left.Data.(map[string]any); data["memberId"] != "mum" || data["kicked"] != true || data["by"] != "kyle" {
+		t.Fatalf("member_left = %+v, want it to say who kicked whom", data)
+	}
+	// Nothing stops them coming back.
+	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+		t.Fatalf("a kicked member could not join again: %v", err)
+	}
+}
+
+// Changing a room to one answer for everybody moves the people already in it.
+func TestChangingTheModeMovesThePeopleAlreadyInTheRoom(t *testing.T) {
+	f := newFixture(t, nil)
+	room := f.create("party", ControlsEveryone, "", guest("kyle"))
+	if _, err := f.m.Join(room.ID, Member{ID: "mum", Name: "mum", Place: PlaceRemote}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+	speaker := ModeSpeaker
+	snap, err := f.m.UpdateSettings(room.ID, "kyle", Settings{Mode: &speaker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Mode != ModeSpeaker {
+		t.Fatalf("mode = %q", snap.Mode)
+	}
+	if mum := memberOf(snap, "mum"); mum.Place != PlaceHere || mum.Keep != KeepLeave {
+		t.Fatalf("mum in a speaker room = %q/%q, want here/leave", mum.Place, mum.Keep)
+	}
+	if data := waitEvent(t, events, EventRoomUpdated).Data.(map[string]any); data["mode"] != ModeSpeaker {
+		t.Fatalf("room_updated = %+v", data)
+	}
+	waitEvent(t, events, EventMemberUpdated)
+	// Back to hybrid: nobody is moved, they have already said.
+	hybrid := ModeHybrid
+	if snap, err = f.m.UpdateSettings(room.ID, "kyle", Settings{Mode: &hybrid}); err != nil {
+		t.Fatal(err)
+	}
+	if mum := memberOf(snap, "mum"); mum.Place != PlaceHere {
+		t.Fatalf("mum after going hybrid = %q, want her left where she was", mum.Place)
+	}
+	if _, err := f.m.UpdateSettings(room.ID, "mum", Settings{Mode: &speaker}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a member changing the mode: %v", err)
 	}
 }

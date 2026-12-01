@@ -19,6 +19,12 @@ type RoomMember struct {
 	// Away is a member whose connection dropped while they had songs queued:
 	// still in the room, songs and all, but not here.
 	Away bool `json:"away,omitempty"`
+	// Place is "here" (with the room's speaker, own device muted) or "remote";
+	// empty in a hybrid room until the member has said.
+	Place string `json:"place,omitempty"`
+	// Keep is what becomes of their queued songs when they go: "always",
+	// "leave" or "brief".
+	Keep string `json:"keep,omitempty"`
 }
 
 // QueueItem is one entry of a room's queue.
@@ -73,11 +79,13 @@ type RoomSkipRules struct {
 }
 
 type Room struct {
-	ID          string                 `json:"id"`
-	Name        string                 `json:"name"`
-	Host        string                 `json:"host"`
-	Controls    string                 `json:"controls"`
-	AutoSkip    bool                   `json:"autoSkip"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Controls string `json:"controls"`
+	AutoSkip bool   `json:"autoSkip"`
+	// Mode is "speaker", "remote" or "hybrid".
+	Mode        string                 `json:"mode,omitempty"`
 	CreatedAtMs int64                  `json:"createdAtMs"`
 	Members     []RoomMember           `json:"members"`
 	MemberCount int                    `json:"memberCount"`
@@ -244,6 +252,8 @@ func (r *RoomClient) Skip(ctx context.Context) (*Room, error) {
 type RoomSettings struct {
 	Controls *string `json:"controls,omitempty"`
 	AutoSkip *bool   `json:"autoSkip,omitempty"`
+	// Mode is "speaker", "remote" or "hybrid".
+	Mode *string `json:"mode,omitempty"`
 }
 
 // UpdateSettings changes who may drive the room and whether saved ratings may
@@ -293,11 +303,28 @@ func (r *RoomClient) Vote(ctx context.Context, score float64, autoSkip ...bool) 
 	return &out, nil
 }
 
-// Drop takes an away member out of the room, and their queue with them. Only
-// the host may, and only somebody who is away.
-func (r *RoomClient) Drop(ctx context.Context, memberID string) (*Room, error) {
+// Kick takes a member out of the room, and their queue with them. Only the
+// host may, and anybody but themselves.
+func (r *RoomClient) Kick(ctx context.Context, memberID string) (*Room, error) {
 	var out Room
 	if err := r.client.do(ctx, http.MethodDelete, r.path("/members/"+url.PathEscape(memberID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MemberSettings are what a member says about themselves in a room; a nil
+// field is left alone.
+type MemberSettings struct {
+	Place *string `json:"place,omitempty"`
+	Keep  *string `json:"keep,omitempty"`
+}
+
+// UpdateMember says where this member is listening from and what becomes of
+// their queued songs when they go.
+func (r *RoomClient) UpdateMember(ctx context.Context, settings MemberSettings) (*Room, error) {
+	var out Room
+	if err := r.client.do(ctx, http.MethodPost, r.path("/me"), settings, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

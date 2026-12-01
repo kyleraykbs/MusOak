@@ -93,8 +93,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			identity = ""
 		}
 	}
+	roomFilter := r.URL.Query().Get("roomId")
 	if identity != "" {
-		s.rooms.Connect(identity)
+		s.rooms.Connect(identity, roomFilter)
 		defer s.rooms.Disconnect(identity)
 	}
 
@@ -102,7 +103,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// room's heartbeat never lands in its buffer and costs it one of its own
 	// events, which it would then have to resync from a snapshot. No room named
 	// means every room, as before.
-	roomFilter := r.URL.Query().Get("roomId")
 	events, unsubscribe := s.rooms.SubscribeRoom(roomFilter)
 	defer unsubscribe()
 

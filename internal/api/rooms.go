@@ -19,10 +19,19 @@ type createRoomRequest struct {
 	Name     string         `json:"name"`
 	Controls rooms.Controls `json:"controls"`
 	Password string         `json:"password"`
+	// Mode is what kind of gathering it is; hybrid when left out.
+	Mode rooms.Mode `json:"mode"`
+	// Keep is what becomes of the host's own queued songs when they go.
+	Keep rooms.Keep `json:"keep"`
 }
 
 type joinRoomRequest struct {
 	Password string `json:"password"`
+	// Place and Keep are what the member says about themselves as they come
+	// in: a client that already asked, or is coming back, says so here rather
+	// than in a second request.
+	Place rooms.Place `json:"place"`
+	Keep  rooms.Keep  `json:"keep"`
 }
 
 type roomResponse struct {
@@ -128,7 +137,10 @@ func (s *Server) handleRoomCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "member identity required")
 		return
 	}
-	room, err := s.rooms.Create(req.Name, req.Controls, req.Password, member)
+	member.Keep = req.Keep
+	room, err := s.rooms.CreateRoom(rooms.CreateOptions{
+		Name: req.Name, Controls: req.Controls, Password: req.Password, Mode: req.Mode,
+	}, member)
 	if err != nil {
 		writeRoomError(w, err)
 		return
@@ -184,6 +196,7 @@ func (s *Server) handleRoomJoin(w http.ResponseWriter, r *http.Request) {
 	// A signed-in caller is its account, which is a different member id from the
 	// one the browser joined as: name that one so the account takes its place
 	// rather than sitting beside it.
+	member.Place, member.Keep = req.Place, req.Keep
 	room, err := s.rooms.Join(r.PathValue("roomId"), member, req.Password, guestMemberID(r, member))
 	if err != nil {
 		writeRoomError(w, err)
@@ -205,10 +218,22 @@ func (s *Server) handleRoomLeave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleRoomDrop takes an away member out of the room, for the host.
-func (s *Server) handleRoomDrop(w http.ResponseWriter, r *http.Request) {
+// handleRoomKick takes a member out of the room, for the host.
+func (s *Server) handleRoomKick(w http.ResponseWriter, r *http.Request) {
 	s.roomCommand(w, r, func(roomID, memberID string) (*rooms.Snapshot, error) {
-		return s.rooms.Drop(roomID, memberID, r.PathValue("memberId"))
+		return s.rooms.Kick(roomID, memberID, r.PathValue("memberId"))
+	})
+}
+
+// handleRoomMe changes what the caller says about themselves in a room: where
+// they are listening from, and what becomes of their songs when they go.
+func (s *Server) handleRoomMe(w http.ResponseWriter, r *http.Request) {
+	var req rooms.MemberSettings
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	s.roomCommand(w, r, func(roomID, memberID string) (*rooms.Snapshot, error) {
+		return s.rooms.UpdateMember(roomID, memberID, req)
 	})
 }
 
@@ -449,10 +474,12 @@ func writeRoomError(w http.ResponseWriter, err error) {
 	case errors.Is(err, rooms.ErrMemberNotFound), errors.Is(err, rooms.ErrForbidden),
 		errors.Is(err, rooms.ErrWrongPassword):
 		writeError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, rooms.ErrNoPlayback), errors.Is(err, rooms.ErrMemberPresent):
+	case errors.Is(err, rooms.ErrNoPlayback):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, rooms.ErrInvalidVote), errors.Is(err, rooms.ErrInvalidOrder),
-		errors.Is(err, rooms.ErrInvalidSeek), errors.Is(err, rooms.ErrInvalidControl):
+		errors.Is(err, rooms.ErrInvalidSeek), errors.Is(err, rooms.ErrInvalidControl),
+		errors.Is(err, rooms.ErrInvalidMode), errors.Is(err, rooms.ErrInvalidPlace),
+		errors.Is(err, rooms.ErrInvalidKeep), errors.Is(err, rooms.ErrKickSelf):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
