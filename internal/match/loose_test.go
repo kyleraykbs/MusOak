@@ -382,3 +382,25 @@ func TestAHandPickTeachesHowAPlatformCreditsAnArtist(t *testing.T) {
 		t.Fatalf("learned an alias from a credit that was already the artist: %+v", learned)
 	}
 }
+
+// Numbers in titles choose between candidates that both pass; they never stop
+// one passing.
+func TestNumbersInTitlesChooseTheRightMovement(t *testing.T) {
+	want := Candidate{Title: "The Nutcracker, Op. 71, Act II: No. 14c, Var. II. Dance of the Sugar-Plum Fairy", Artists: []string{"Tchaikovsky"}, DurationMs: 141_000}
+	wrong := provider.Track{ProviderTrackID: "b", Title: "The Nutcracker, Op. 71, Act II: No. 14b, Var. I. Dance of the Sugar-Plum Fairy", Artists: []string{"Tchaikovsky"}, DurationMs: 141_000}
+	right := provider.Track{ProviderTrackID: "c", Title: "The Nutcracker, Op. 71, Act 2: No. 14c, Variation II. Dance of the Sugar-Plum Fairy", Artists: []string{"Tchaikovsky"}, DurationMs: 144_000}
+	best, _ := bestLooseHit(want, []hitFrom{{track: wrong, rank: 0}, {track: right, rank: 1}})
+	if best == nil || best.track.ProviderTrackID != "c" {
+		t.Fatalf("best = %+v, want No. 14c", best)
+	}
+	// Only a candidate with other numbers: still matched.
+	alone, _ := bestLooseHit(want, []hitFrom{{track: wrong, rank: 0}})
+	if alone == nil {
+		t.Fatal("numbers that disagree stopped the only candidate matching")
+	}
+	// A platform that leaves the numbers out loses nothing.
+	plain := provider.Track{ProviderTrackID: "d", Title: "Dance of the Sugar-Plum Fairy", Artists: []string{"Tchaikovsky"}, DurationMs: 141_000}
+	if got := numbersBonus(CoreTitle(want.Title), CoreTitle(plain.Title)); got != 0 {
+		t.Fatalf("a title without numbers was moved by %.2f", got)
+	}
+}

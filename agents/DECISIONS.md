@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-01 Numbers in titles break ties; they never decide a match
+- Decision: `numbersBonus` compares the digit-bearing words of the song's core
+  title with a candidate's ("71", "14c", "1007", "2") and adds
+  0.06*agree - 0.25*(1-agree) to the *ranking* of candidates in both the strict
+  and the loose choice, where agree is the share of the song's numbers the
+  candidate has. It is 0 when either title has no numbers. It never touches the
+  score a threshold is compared with.
+- Why: Kyle asked for the classical catalogue-number idea "in a way where it
+  doesn't exclude songs but does help match". As a tiebreaker it picks No. 14c
+  over No. 14b (and Part 2 over Part 1) without ever costing a match.
+- Reversible: yes.
+
 ## 2026-12-01 The loose look leans towards finding something, asks in more words, and learns credits
 - Decision: `LooseScore` refuses only a title with too little in common
   (looseTitle < 0.5, containment measured against the smaller title). A

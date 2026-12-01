@@ -162,6 +162,43 @@ func looseTitle(want, found string) float64 {
 	return score
 }
 
+// numbersBonus settles which of several candidates is the right one by the
+// numbers in their titles: an opus, a catalogue number, a movement, a part, a
+// volume - "Op. 71, No. 14c" against "No. 14b", "Part 2" against "Part 1". It
+// moves only the choice between candidates that already passed, never whether
+// one passes: a title without numbers, or a platform that leaves them out, is
+// matched exactly as before.
+func numbersBonus(want, found string) float64 {
+	wantNumbers, foundNumbers := numberWords(want), numberWords(found)
+	if len(wantNumbers) == 0 || len(foundNumbers) == 0 {
+		return 0
+	}
+	// Measured against the song's own numbers: each one the candidate gets
+	// wrong weighs more than one it gets right, because a title worded almost
+	// the same with one number different - "No. 14b" for "No. 14c" - is the
+	// near miss this is for.
+	in := 0
+	for number := range wantNumbers {
+		if foundNumbers[number] {
+			in++
+		}
+	}
+	agree := float64(in) / float64(len(wantNumbers))
+	return 0.06*agree - 0.25*(1-agree)
+}
+
+// numberWords is every word of a core title that carries a digit: "71", "14c",
+// "1007", "2".
+func numberWords(title string) map[string]bool {
+	out := map[string]bool{}
+	for word := range tokens(title) {
+		if strings.IndexFunc(word, func(r rune) bool { return r >= '0' && r <= '9' }) >= 0 {
+			out[word] = true
+		}
+	}
+	return out
+}
+
 // releaseFree is a title with its release notes taken off but otherwise as it
 // was written - capitals, "&" and all - for asking a platform with.
 func releaseFree(raw string) string {
@@ -271,7 +308,9 @@ func bestLooseHit(want Candidate, hits []hitFrom) (*hitFrom, float64) {
 		if score < LooseThreshold {
 			continue
 		}
-		if ranked := score + rankBonus(hit.rank) - 1.6*videoPenalty(hit.track); best == nil || ranked > bestRank {
+		ranked := score + rankBonus(hit.rank) - 1.6*videoPenalty(hit.track) +
+			numbersBonus(CoreTitle(want.Title), CoreTitle(hit.track.Title))
+		if best == nil || ranked > bestRank {
 			best, bestScore, bestRank = hit, score, ranked
 		}
 	}

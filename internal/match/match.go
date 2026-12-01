@@ -1226,6 +1226,7 @@ func bestHit(want Candidate, hits []provider.Track) (*provider.Track, float64) {
 		bestScore float64
 		bestRank  float64
 	)
+	wantCore := CoreTitle(want.Title)
 	for i := range hits {
 		hit := &hits[i]
 		score := Score(want, Candidate{
@@ -1235,7 +1236,8 @@ func bestHit(want Candidate, hits []provider.Track) (*provider.Track, float64) {
 			DurationMs: hit.DurationMs,
 			ISRC:       hit.ISRC,
 		})
-		if ranked := score + rankBonus(i) - videoPenalty(*hit); best == nil || ranked > bestRank {
+		ranked := score + rankBonus(i) - videoPenalty(*hit) + numbersBonus(wantCore, CoreTitle(hit.Title))
+		if best == nil || ranked > bestRank {
 			best, bestScore, bestRank = hit, score, ranked
 		}
 	}
