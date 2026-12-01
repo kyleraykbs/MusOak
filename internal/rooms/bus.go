@@ -32,6 +32,9 @@ const (
 	// EventRoomUpdated carries the settings a host changed: who may drive, and
 	// whether saved ratings may skip a song.
 	EventRoomUpdated EventType = "room_updated"
+	// EventMemberUpdated carries a member who is still in the room and has
+	// changed: gone away with songs queued, or come back.
+	EventMemberUpdated EventType = "member_updated"
 )
 
 // Event is one room state change, sent to every subscriber of that room.

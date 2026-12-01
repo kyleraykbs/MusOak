@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 )
 
 // RoomMember is one participant in a room. UserID is empty for guests.
@@ -15,6 +16,9 @@ type RoomMember struct {
 	JoinedAtMs  int64  `json:"joinedAtMs"`
 	IconURL     string `json:"iconUrl,omitempty"`
 	IconVersion int    `json:"iconVersion,omitempty"`
+	// Away is a member whose connection dropped while they had songs queued:
+	// still in the room, songs and all, but not here.
+	Away bool `json:"away,omitempty"`
 }
 
 // QueueItem is one entry of a room's queue.
@@ -289,6 +293,16 @@ func (r *RoomClient) Vote(ctx context.Context, score float64, autoSkip ...bool) 
 	return &out, nil
 }
 
+// Drop takes an away member out of the room, and their queue with them. Only
+// the host may, and only somebody who is away.
+func (r *RoomClient) Drop(ctx context.Context, memberID string) (*Room, error) {
+	var out Room
+	if err := r.client.do(ctx, http.MethodDelete, r.path("/members/"+url.PathEscape(memberID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Leave removes this member from the room.
 func (r *RoomClient) Leave(ctx context.Context) error {
 	return r.client.do(ctx, http.MethodPost, r.path("/leave"), nil, nil)
@@ -339,6 +353,9 @@ const (
 	EventQueueUpdated = "queue_updated"
 	EventPlayback     = "playback"
 	EventRoomClosed   = "room_closed"
+	EventRoomUpdated  = "room_updated"
+	// EventMemberUpdated is a member who went away or came back.
+	EventMemberUpdated = "member_updated"
 )
 
 // DecodeData decodes the event payload into v.

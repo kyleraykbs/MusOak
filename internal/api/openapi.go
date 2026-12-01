@@ -139,6 +139,7 @@ func (s *Server) routeTable() []route {
 		{"GET /api/v1/rooms/{roomId}", s.handleRoomGet},
 		{"POST /api/v1/rooms/{roomId}/join", s.handleRoomJoin},
 		{"POST /api/v1/rooms/{roomId}/leave", s.handleRoomLeave},
+		{"DELETE /api/v1/rooms/{roomId}/members/{memberId}", s.handleRoomDrop},
 		{"POST /api/v1/rooms/{roomId}/queue", s.handleRoomEnqueue},
 		{"DELETE /api/v1/rooms/{roomId}/queue/{itemId}", s.handleRoomRemove},
 		{"POST /api/v1/rooms/{roomId}/queue/reorder", s.handleRoomReorder},

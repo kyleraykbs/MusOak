@@ -26,6 +26,8 @@ var (
 	ErrInvalidOrder   = errors.New("queue order does not match the queue")
 	ErrInvalidSeek    = errors.New("seek position must not be negative")
 	ErrInvalidControl = errors.New("controls must be \"host\" or \"everyone\"")
+	ErrNoSuchMember   = errors.New("nobody by that id is in this room")
+	ErrMemberPresent  = errors.New("that member is still here; only somebody away can be dropped")
 )
 
 // Controls decides who may drive a room.
@@ -54,6 +56,11 @@ type Member struct {
 	// a client asks about before it leaves the room for all of them. Only a
 	// snapshot carries it; the events about a member do not.
 	Devices int `json:"devices,omitempty"`
+	// Away marks a member whose connection went and did not come back, and who
+	// had songs queued. They are kept, with their queue, so a phone that drops
+	// off behind its lock screen does not take its songs out of the room; they
+	// are simply not counted among the people here until they return.
+	Away bool `json:"away,omitempty"`
 }
 
 // QueueItem is one entry of a member's queue: the row the queue lists and the
@@ -311,6 +318,53 @@ func (m *Manager) Connect(memberID string) {
 		delete(m.leaving, memberID)
 	}
 	m.connections[memberID]++
+	for _, id := range m.roomOrder {
+		if room, ok := m.rooms[id]; ok {
+			m.backLocked(room, memberID)
+		}
+	}
+}
+
+// backLocked marks an away member as here again: their socket is open. The
+// room is theirs to lead again if it was theirs to begin with.
+func (m *Manager) backLocked(room *room, memberID string) {
+	member, ok := room.members[memberID]
+	if !ok || !member.Away {
+		return
+	}
+	member.Away = false
+	m.logger.Info("room member back", "room", room.id, "member", memberID)
+	m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
+	if !m.takeHostLocked(room, *member) {
+		m.promoteHostLocked(room)
+	}
+	m.touchedLocked(room)
+}
+
+// lapsedLocked is what a room does about a member whose connection has stayed
+// closed. One with nothing queued has left. One with songs queued is kept as
+// away, songs and all: phones drop their connection behind a lock screen while
+// their owner is still listening, and a queue that vanishes each time that
+// happens is a queue nobody can rely on. An away member leaves when their songs
+// have played out (see tickRoomLocked), when the host drops them (see Drop),
+// or when the room is closed for having nobody here.
+func (m *Manager) lapsedLocked(room *room, memberID string) {
+	member, ok := room.members[memberID]
+	if !ok {
+		return
+	}
+	if len(room.queues[memberID]) == 0 {
+		m.leaveLocked(room, memberID)
+		return
+	}
+	if member.Away {
+		return
+	}
+	member.Away = true
+	m.logger.Info("room member away", "room", room.id, "member", memberID, "queued", len(room.queues[memberID]))
+	m.publishLocked(room, EventMemberUpdated, map[string]any{"member": *member, "memberCount": len(room.members)})
+	// A room led by somebody who is not here is a room nobody can drive.
+	m.promoteHostLocked(room)
 }
 
 // Disconnect drops one of a member's event sockets, and takes them out of every
@@ -362,9 +416,7 @@ func (m *Manager) leaveAfterGrace(memberID string, gen uint64) {
 		if !ok {
 			continue
 		}
-		if _, member := room.members[memberID]; member {
-			m.leaveLocked(room, memberID)
-		}
+		m.lapsedLocked(room, memberID)
 	}
 }
 
@@ -431,10 +483,14 @@ func (m *Manager) tick(nowMs int64) {
 // silence in between.
 func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 	listening := m.anyoneListeningLocked(room)
+	// A room whose members are all away is playing to nobody anyone can vouch
+	// for. Its clock still runs - a phone behind its lock screen is following
+	// it - but it is not progress, so the idle window is what ends it.
+	here := m.presentLocked(room) > 0
 	playing := room.current != nil && room.current.started && !room.current.paused
 	// A song running to a listener is progress; its clock is put back so the
 	// idle window only counts the time a room is doing nothing.
-	if playing && listening {
+	if playing && listening && here {
 		room.idleSinceMs = nowMs
 	}
 
@@ -469,7 +525,20 @@ func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 		return
 	}
 
-	if !(playing && listening) {
+	// An away member is kept for their songs. Once those have played out there
+	// is nothing left to keep them for.
+	for _, memberID := range append([]string(nil), room.order...) {
+		member, ok := room.members[memberID]
+		if !ok || !member.Away || len(room.queues[memberID]) > 0 {
+			continue
+		}
+		m.leaveLocked(room, memberID)
+		if room.closed {
+			return
+		}
+	}
+
+	if !(playing && listening && here) {
 		if room.idleSinceMs == 0 {
 			room.idleSinceMs = nowMs
 		}
@@ -650,20 +719,21 @@ func ownerIdentity(member Member) string {
 
 // promoteHostLocked gives the room a new leader: the owner when they are still
 // here, and otherwise whoever has been in the room longest.
+//
+// Somebody who is away cannot lead, so the people here are asked first. With
+// nobody here the host is left alone while they are still a member - there is
+// no one to hand the room to - and passed to an away member only when the host
+// has gone altogether, so the room always names a member as its host.
 func (m *Manager) promoteHostLocked(room *room) {
-	next := ""
-	for _, memberID := range room.order {
-		member, ok := room.members[memberID]
-		if !ok {
-			continue
+	if host, ok := room.members[room.host]; ok && !host.Away {
+		return
+	}
+	next := hostCandidateLocked(room, false)
+	if next == "" {
+		if _, still := room.members[room.host]; still {
+			return
 		}
-		if next == "" {
-			next = memberID
-		}
-		if room.owner != "" && ownerIdentity(*member) == room.owner {
-			next = memberID
-			break
-		}
+		next = hostCandidateLocked(room, true)
 	}
 	if next == "" || next == room.host {
 		return
@@ -672,6 +742,37 @@ func (m *Manager) promoteHostLocked(room *room) {
 	room.host = next
 	m.logger.Info("room host promoted", "room", room.id, "host", next, "was", previous)
 	m.publishLocked(room, EventHostChanged, map[string]any{"host": next, "was": previous})
+}
+
+// hostCandidateLocked is who would lead the room next: the owner when they are
+// in it, and otherwise whoever has been in it longest. Away members are only
+// considered when asked for.
+func hostCandidateLocked(room *room, away bool) string {
+	next := ""
+	for _, memberID := range room.order {
+		member, ok := room.members[memberID]
+		if !ok || (member.Away && !away) {
+			continue
+		}
+		if next == "" {
+			next = memberID
+		}
+		if room.owner != "" && ownerIdentity(*member) == room.owner {
+			return memberID
+		}
+	}
+	return next
+}
+
+// presentLocked counts the members who are here rather than away.
+func (m *Manager) presentLocked(room *room) int {
+	count := 0
+	for _, member := range room.members {
+		if !member.Away {
+			count++
+		}
+	}
+	return count
 }
 
 // takeHostLocked makes a returning owner the host again. The room is theirs;
@@ -775,7 +876,10 @@ func (m *Manager) Join(roomID string, member Member, password, supersedes string
 	room.members[member.ID] = &member
 	// The room belongs to its owner, so a host who stepped out and came back
 	// leads it again rather than sitting in their own room as a guest.
-	m.takeHostLocked(room, member)
+	// And a room whose host is away is led by whoever is here.
+	if !m.takeHostLocked(room, member) {
+		m.promoteHostLocked(room)
+	}
 	m.touchedLocked(room)
 	recomputeMasterLocked(room)
 
@@ -807,7 +911,8 @@ func (m *Manager) Leave(roomID, memberID string) (*Snapshot, error) {
 func (m *Manager) leaveLocked(room *room, memberID string) *Snapshot {
 	delete(room.members, memberID)
 	room.order = removeString(room.order, memberID)
-	// A member who leaves takes their queue with them.
+	// A member who leaves takes their queue with them. The song that is on is
+	// not part of that: it is the room's now, and plays to its end.
 	delete(room.queues, memberID)
 	recomputeMasterLocked(room)
 	if room.current != nil {
@@ -826,6 +931,36 @@ func (m *Manager) leaveLocked(room *room, memberID string) *Snapshot {
 		m.promoteHostLocked(room)
 	}
 	return m.snapshotLocked(room)
+}
+
+// Drop takes an away member out of the room, and their queue with them. It is
+// the host's to do: an away member's songs keep their turns, and when it is
+// clear they are not coming back somebody has to be able to say so. A member
+// who is here is not dropped - they can leave for themselves.
+func (m *Manager) Drop(roomID, memberID, targetID string) (*Snapshot, error) {
+	m.mu.Lock()
+	defer m.unlock()
+
+	room, err := m.roomLocked(roomID)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := room.members[memberID]; !ok {
+		return nil, ErrMemberNotFound
+	}
+	if memberID != room.host {
+		return nil, ErrForbidden
+	}
+	target, ok := room.members[targetID]
+	if !ok {
+		return nil, ErrNoSuchMember
+	}
+	if !target.Away {
+		return nil, ErrMemberPresent
+	}
+	m.logger.Info("room member dropped", "room", room.id, "member", targetID, "by", memberID)
+	m.touchedLocked(room)
+	return m.leaveLocked(room, targetID), nil
 }
 
 // queueSource is everything a queue row shows about one track, read before the
@@ -1376,8 +1511,10 @@ func (m *Manager) shouldSkipLocked(room *room, current *playback) bool {
 	if len(current.votes) < rules.MinVotersForSkip {
 		return false
 	}
-	if len(room.members) > 0 {
-		fraction := float64(len(current.votes)) / float64(len(room.members))
+	// The room is the people here: somebody away cannot vote, and counting
+	// them would let a phone that dropped off veto every skip.
+	if here := m.presentLocked(room); here > 0 {
+		fraction := float64(len(current.votes)) / float64(here)
 		if fraction < rules.VoterFractionForSkip {
 			return false
 		}
@@ -1480,11 +1617,13 @@ func (m *Manager) Unplayable(roomID, memberID, itemID string) (*Snapshot, error)
 // cannot play the song that is on.
 func (m *Manager) nobodyCanPlayLocked(room *room) bool {
 	current := room.current
-	if current == nil || len(current.unplayable) == 0 || len(room.members) == 0 {
+	if current == nil || len(current.unplayable) == 0 || m.presentLocked(room) == 0 {
 		return false
 	}
-	for memberID := range room.members {
-		if !current.unplayable[memberID] {
+	// Somebody away says nothing either way, so it is the people here who
+	// decide.
+	for memberID, member := range room.members {
+		if !member.Away && !current.unplayable[memberID] {
 			return false
 		}
 	}

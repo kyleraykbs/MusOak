@@ -205,6 +205,13 @@ func (s *Server) handleRoomLeave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleRoomDrop takes an away member out of the room, for the host.
+func (s *Server) handleRoomDrop(w http.ResponseWriter, r *http.Request) {
+	s.roomCommand(w, r, func(roomID, memberID string) (*rooms.Snapshot, error) {
+		return s.rooms.Drop(roomID, memberID, r.PathValue("memberId"))
+	})
+}
+
 func (s *Server) handleRoomEnqueue(w http.ResponseWriter, r *http.Request) {
 	member, ok := s.callerMember(r, false)
 	if !ok {
@@ -436,12 +443,13 @@ func (s *Server) roomCommand(w http.ResponseWriter, r *http.Request, fn func(roo
 
 func writeRoomError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, rooms.ErrRoomNotFound), errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, rooms.ErrRoomNotFound), errors.Is(err, store.ErrNotFound),
+		errors.Is(err, rooms.ErrNoSuchMember):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, rooms.ErrMemberNotFound), errors.Is(err, rooms.ErrForbidden),
 		errors.Is(err, rooms.ErrWrongPassword):
 		writeError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, rooms.ErrNoPlayback):
+	case errors.Is(err, rooms.ErrNoPlayback), errors.Is(err, rooms.ErrMemberPresent):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, rooms.ErrInvalidVote), errors.Is(err, rooms.ErrInvalidOrder),
 		errors.Is(err, rooms.ErrInvalidSeek), errors.Is(err, rooms.ErrInvalidControl):

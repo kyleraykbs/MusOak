@@ -2383,6 +2383,36 @@ paths:
         "204": { description: Gone. The last member leaving closes the room. }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/v1/rooms/{roomId}/members/{memberId}:
+    delete:
+      tags: [rooms]
+      summary: Drop an away member from the room
+      description: |
+        A member whose connection stays closed leaves the room, unless they
+        have songs queued: then they stay as `away`, their songs keep their
+        turns, and a `member_updated` event says so. They are here again the
+        moment they reconnect, and leave by themselves once their songs have
+        played. Until then the host may drop them, which takes their queued
+        songs with them; the song that is on plays to its end either way.
+
+        Only the host may, and only a member who is away.
+      operationId: dropRoomMember
+      parameters:
+        - { $ref: "#/components/parameters/RoomID" }
+        - name: memberId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/RoomState" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: That member is here, not away.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/v1/rooms/{roomId}/queue:
     post:
       tags: [rooms]
@@ -3376,6 +3406,15 @@ components:
         iconVersion:
           type: integer
           description: Changes when the picture does.
+        devices:
+          type: integer
+          description: How many event sockets the member has open. Snapshots only.
+        away:
+          type: boolean
+          description: |
+            The member's connection dropped while they had songs queued. They
+            are kept in the room with their queue, and are not counted among
+            the people listening until they come back.
 
     QueueItem:
       type: object

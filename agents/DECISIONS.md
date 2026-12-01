@@ -1,5 +1,21 @@
 # Decisions
 
+## 2026-12-01 A member who drops out with songs queued is away, not gone
+- Decision: when a member's last socket has stayed closed for the grace, a
+  member with nothing queued leaves as before; one with songs queued (the song
+  on counts) stays with `away: true`, announced as `member_updated`. Their
+  songs keep their turns. They are here again when a socket of theirs opens or
+  they re-join; they leave once their queue is empty, or when the host drops
+  them (`DELETE /rooms/{id}/members/{memberId}`, away members only). An away
+  member cannot be host while anybody else is here, is not counted in the skip
+  vote's fraction or in "nobody can play this", and a room with only away
+  members keeps its clock but is idle, so it closes after `idleRoomAfter`.
+- Why: Kyle's family's phones drop their connection behind the lock screen
+  while still listening, and each drop deleted what they had queued (and, alone
+  in a room, the room). He asked that the songs be kept, shown greyed, with a
+  host button to drop the person, and that the song on never be cut.
+- Reversible: yes.
+
 ## 2026-11-30 A room member carries how many places they are listening from
 - Decision: `Member.devices` in a room snapshot is the member's open event
   sockets (`Manager.connections`). Events about a member do not carry it.
