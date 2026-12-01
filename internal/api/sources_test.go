@@ -767,12 +767,31 @@ func TestSettledSourcesAreListedAndCanBeReset(t *testing.T) {
 	}
 	variantID := listed.Assignments[0].VariantID
 
-	// Somebody else sees none of it.
+	// Somebody else sees none of it...
 	other := c.register("sam", "hunter2hunter2")
 	rec = c.do(http.MethodGet, "/api/v1/me/assignments", other, nil)
 	c.decode(rec, &listed)
 	if len(listed.Assignments) != 0 {
 		t.Fatalf("another account sees %+v", listed.Assignments)
+	}
+	// ...except an answer kept before answerers were recorded, which is
+	// nobody's and so everybody's.
+	older := seedTracks(t, c, "Holly Jolly")[0]
+	olderVariant := &store.Variant{TrackID: older.ID, Provider: "ytmusic", ProviderTrackID: "yt-holly-old", Title: "Holly Jolly", Downloadable: true}
+	if err := c.store.CreateVariant(ctx, olderVariant); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if err := c.store.RecordMatchCheck(ctx, &store.MatchCheck{TrackID: older.ID, VariantID: olderVariant.ID, Reason: store.CheckLoose, Correct: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	rec = c.do(http.MethodGet, "/api/v1/me/assignments", other, nil)
+	c.decode(rec, &listed)
+	if len(listed.Assignments) != 1 || listed.Assignments[0].Reason != "confirmed" {
+		t.Fatalf("an unnamed answer = %+v, want it listed as confirmed", listed.Assignments)
+	}
+	if rec := c.do(http.MethodPost, "/api/v1/tracks/"+older.ID.String()+"/reset", other, map[string]any{"variantId": olderVariant.ID.String()}); rec.Code != http.StatusOK {
+		t.Fatalf("resetting it = %d", rec.Code)
 	}
 
 	rec = c.do(http.MethodPost, "/api/v1/tracks/"+track.ID.String()+"/reset", token, map[string]any{"variantId": variantID})

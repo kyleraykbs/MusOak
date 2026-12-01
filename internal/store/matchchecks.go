@@ -138,13 +138,15 @@ type Assignment struct {
 }
 
 // AssignmentsBy lists the songs a person settled whose source is still the one
-// they settled on, newest first.
+// they settled on, newest first. Answers kept before the answerer was recorded
+// carry nobody's name, and are listed for everybody: on a household server
+// they are somebody's in the house, and hiding them hides them from everyone.
 func (d *DB) AssignmentsBy(ctx context.Context, userID uuid.UUID) ([]Assignment, error) {
 	rows, err := d.db.QueryContext(ctx, `
 		SELECT c.track_id, c.variant_id, c.reason, MAX(c.answered_at)
 		FROM match_checks c
 		JOIN variants v ON v.id = c.variant_id AND v.track_id = c.track_id
-		WHERE c.user_id = ? AND c.correct = 1
+		WHERE (c.user_id = ? OR c.user_id = '') AND c.correct = 1
 		GROUP BY c.track_id, c.variant_id
 		ORDER BY MAX(c.answered_at) DESC`, userKey(userID))
 	if err != nil {
