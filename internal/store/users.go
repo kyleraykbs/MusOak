@@ -290,6 +290,41 @@ func (d *DB) FavoriteRatings(ctx context.Context, userID uuid.UUID) (map[uuid.UU
 	return out, mapErr(rows.Err())
 }
 
+// SetFavoriteChoice records whether a song is a favourite, adding it unrated
+// when it was not there.
+func (d *DB) SetFavoriteChoice(ctx context.Context, userID, trackID uuid.UUID, choice string) error {
+	if !ValidFavouriteChoice(choice) {
+		return fmt.Errorf("store: favourite must be auto, yes or no")
+	}
+	_, err := d.db.ExecContext(ctx, `
+		INSERT INTO favorites (user_id, track_id, created_at, rating, favourite) VALUES (?, ?, ?, 0, ?)
+		ON CONFLICT (user_id, track_id) DO UPDATE SET favourite = excluded.favourite`,
+		userID.String(), trackID.String(), time.Now().UnixMilli(), choice)
+	return mapErr(err)
+}
+
+// FavoriteChoices is each rated song's favourite choice.
+func (d *DB) FavoriteChoices(ctx context.Context, userID uuid.UUID) (map[uuid.UUID]string, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT track_id, favourite FROM favorites WHERE user_id = ?`, userID.String())
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := make(map[uuid.UUID]string)
+	for rows.Next() {
+		var raw, choice string
+		if err := rows.Scan(&raw, &choice); err != nil {
+			return nil, mapErr(err)
+		}
+		id, err := parseUUID(raw)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = choice
+	}
+	return out, mapErr(rows.Err())
+}
+
 // SetRanking replaces a user's ordered provider preference.
 func (d *DB) SetRanking(ctx context.Context, userID uuid.UUID, providers []string) error {
 	return d.withTx(ctx, func(tx *sql.Tx) error {

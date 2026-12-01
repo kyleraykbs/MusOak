@@ -1,5 +1,14 @@
 # Decisions
 
+## 2026-12-01 Being a favourite is its own choice beside the rating
+- Decision: `favorites.favourite` (migration 33) is "auto" (default), "yes" or
+  "no"; `POST /me/favorites` takes `favourite` (alone it leaves the rating) and
+  the list returns it on each track. Whether a song is a favourite is worked
+  out by the client: "auto" means rated 4 stars and up.
+- Why: Kyle (2026-12-01): "not all ratings should be treated as favorites",
+  with a per-song Auto/Yes/No and 4 stars as the line.
+- Reversible: yes.
+
 ## 2026-12-01 People can see and undo the sources they settled
 - Decision: `match_checks.user_id` (migration 32) records who picked a source
   or answered a match. `GET /me/assignments` lists the caller's settled songs

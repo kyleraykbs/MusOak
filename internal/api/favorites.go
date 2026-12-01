@@ -13,6 +13,8 @@ import (
 type favoriteRequest struct {
 	TrackID string   `json:"trackId"`
 	Rating  *float64 `json:"rating"`
+	// Favourite is "auto" (4 stars and up are favourites), "yes" or "no".
+	Favourite *string `json:"favourite"`
 }
 
 func favoriteTenths(rating *float64) (int, error) {
@@ -42,6 +44,11 @@ func (s *Server) handleFavoritesList(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err, "favorites unavailable")
 		return
 	}
+	choices, err := s.store.FavoriteChoices(r.Context(), user.ID)
+	if err != nil {
+		writeStoreError(w, err, "favorites unavailable")
+		return
+	}
 	tracks := make([]trackResponse, 0, len(ids))
 	for _, id := range ids {
 		track, err := s.store.Track(r.Context(), id)
@@ -58,6 +65,10 @@ func (s *Server) handleFavoritesList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		response.Rating = float64(ratings[id]) / 10
+		response.Favourite = choices[id]
+		if response.Favourite == "" {
+			response.Favourite = store.FavouriteAuto
+		}
 		tracks = append(tracks, response)
 	}
 	s.withPlays(r.Context(), user, trackRefs(tracks))
@@ -83,14 +94,27 @@ func (s *Server) handleFavoriteAdd(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err, "track not found")
 		return
 	}
-	rating, err := favoriteTenths(req.Rating)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if req.Favourite != nil && !store.ValidFavouriteChoice(*req.Favourite) {
+		writeError(w, http.StatusBadRequest, "favourite must be auto, yes or no")
 		return
 	}
-	if err := s.store.AddFavorite(r.Context(), user.ID, trackID, rating); err != nil {
-		writeStoreError(w, err, "could not add favorite")
-		return
+	// A request that only says whether it is a favourite leaves the rating.
+	if req.Rating != nil || req.Favourite == nil {
+		rating, err := favoriteTenths(req.Rating)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.store.AddFavorite(r.Context(), user.ID, trackID, rating); err != nil {
+			writeStoreError(w, err, "could not add favorite")
+			return
+		}
+	}
+	if req.Favourite != nil {
+		if err := s.store.SetFavoriteChoice(r.Context(), user.ID, trackID, *req.Favourite); err != nil {
+			writeStoreError(w, err, "could not set favourite")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

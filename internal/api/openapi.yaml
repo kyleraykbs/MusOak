@@ -573,6 +573,12 @@ paths:
               properties:
                 trackId: { type: string, format: uuid }
                 rating: { type: number, format: double, minimum: 0.1, maximum: 5.0, multipleOf: 0.1 }
+                favourite:
+                  type: string
+                  enum: [auto, yes, no]
+                  description: |
+                    Whether the song is a favourite; `auto` (the default) means 4
+                    stars and up are. Sent alone, it leaves the rating as it was.
       responses:
         "204": { description: Favorited (idempotent). }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2969,6 +2975,12 @@ components:
         artworkUrl:
           type: string
           description: Path on this server for the cover, absent when none is known.
+        favourite:
+          type: string
+          enum: [auto, yes, no]
+          description: |
+            In the caller's favourites list: whether the song is a favourite.
+            `auto` - the default - means 4 stars and up are.
         unverified:
           type: boolean
           description: |

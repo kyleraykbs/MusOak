@@ -747,3 +747,37 @@ func TestGuestAccountOverHTTP(t *testing.T) {
 		t.Fatalf("a login-only server gave a guest account: %d", rec.Code)
 	}
 }
+
+// A rating and being a favourite are two things: the choice is kept beside the
+// rating, sent alone it leaves the rating, and the list says it.
+func TestAFavouriteChoiceIsKeptBesideTheRating(t *testing.T) {
+	c := newHTTPTestServer(t, nil)
+	token := c.register("kyle", "hunter2hunter2")
+	track := seedTracks(t, c, "Holly Jolly")[0]
+	if rec := c.do(http.MethodPost, "/api/v1/me/favorites", token, map[string]any{"trackId": track.ID.String(), "rating": 2.5}); rec.Code != http.StatusNoContent {
+		t.Fatalf("rate = %d: %s", rec.Code, rec.Body.String())
+	}
+	list := func() trackResponse {
+		t.Helper()
+		var out struct {
+			Tracks []trackResponse `json:"tracks"`
+		}
+		c.decode(c.do(http.MethodGet, "/api/v1/me/favorites", token, nil), &out)
+		if len(out.Tracks) != 1 {
+			t.Fatalf("favourites = %+v", out.Tracks)
+		}
+		return out.Tracks[0]
+	}
+	if got := list(); got.Favourite != "auto" || got.Rating != 2.5 {
+		t.Fatalf("after rating = %+v, want auto at 2.5", got)
+	}
+	if rec := c.do(http.MethodPost, "/api/v1/me/favorites", token, map[string]any{"trackId": track.ID.String(), "favourite": "yes"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("choose = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := list(); got.Favourite != "yes" || got.Rating != 2.5 {
+		t.Fatalf("after choosing = %+v, want yes with the rating kept", got)
+	}
+	if rec := c.do(http.MethodPost, "/api/v1/me/favorites", token, map[string]any{"trackId": track.ID.String(), "favourite": "maybe"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a bad choice = %d, want 400", rec.Code)
+	}
+}

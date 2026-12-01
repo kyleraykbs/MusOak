@@ -38,6 +38,9 @@ type trackResponse struct {
 	// loose match, a length that disagreed, one picked by hand - so a client
 	// offers to choose it again even once the warning is gone.
 	Checked bool `json:"checked,omitempty"`
+	// Favourite is, in the caller's own favourites list, whether the song is
+	// one: "auto" (4 stars and up), "yes" or "no".
+	Favourite string `json:"favourite,omitempty"`
 }
 
 // variantResponse is one provider's rendition of a track, with its download

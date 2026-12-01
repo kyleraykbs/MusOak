@@ -290,6 +290,22 @@ type FavoriteRepo interface {
 	RemoveFavorite(ctx context.Context, userID, trackID uuid.UUID) error
 	Favorites(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 	FavoriteRatings(ctx context.Context, userID uuid.UUID) (map[uuid.UUID]int, error)
+	// SetFavoriteChoice records whether a rated song is a favourite: "auto"
+	// (4 stars and up are), "yes" or "no". A song not rated yet is added.
+	SetFavoriteChoice(ctx context.Context, userID, trackID uuid.UUID, choice string) error
+	FavoriteChoices(ctx context.Context, userID uuid.UUID) (map[uuid.UUID]string, error)
+}
+
+// Favourite choices.
+const (
+	FavouriteAuto = "auto"
+	FavouriteYes  = "yes"
+	FavouriteNo   = "no"
+)
+
+// ValidFavouriteChoice reports whether a choice is one of the three.
+func ValidFavouriteChoice(choice string) bool {
+	return choice == FavouriteAuto || choice == FavouriteYes || choice == FavouriteNo
 }
 
 // RankingRepo stores each user's ordered provider preference.
@@ -562,6 +578,13 @@ var migrations = []migration{
 	{version: 30, name: "match checks", apply: addMatchChecks},
 	{version: 31, name: "artist aliases", apply: addArtistAliases},
 	{version: 32, name: "match check users", apply: addMatchCheckUsers},
+	{version: 33, name: "favourite choices", apply: addFavouriteChoices},
+}
+
+// addFavouriteChoices separates a rating from being a favourite: a rated song
+// is a favourite at 4 stars and up unless its person said otherwise.
+func addFavouriteChoices(ctx context.Context, tx *sql.Tx) error {
+	return addColumnUnlessPresent(ctx, tx, "favorites", "favourite", "TEXT NOT NULL DEFAULT 'auto'")
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with
