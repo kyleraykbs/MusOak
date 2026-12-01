@@ -277,3 +277,201 @@ func TestAuthenticateKeepsStoreFailuresOutOfBadTokens(t *testing.T) {
 		t.Fatalf("err = %v, want ErrInvalidToken", err)
 	}
 }
+
+// A visitor gets an account of their own without signing up, and signing up
+// later is the same account with a name and a password on it: what they made
+// as a guest never has to move.
+func TestGuestAccountIsClaimedInPlaceByRegistering(t *testing.T) {
+	svc, db := newTestService(t, nil)
+	ctx := context.Background()
+
+	guest, guestToken, err := svc.Guest(ctx, "  Kitchen speaker ")
+	if err != nil {
+		t.Fatalf("Guest: %v", err)
+	}
+	if !guest.Guest || guest.DisplayName != "Kitchen speaker" || !strings.HasPrefix(guest.Username, "guest-") {
+		t.Fatalf("guest account = %+v", guest)
+	}
+	if who, err := svc.Authenticate(ctx, guestToken); err != nil || who.ID != guest.ID || !who.Guest {
+		t.Fatalf("the guest's own token does not name them: %+v, %v", who, err)
+	}
+	// Nothing signs in to a guest account, whatever is tried as its password.
+	for _, password := range []string{"", "guest", guest.Username} {
+		if _, _, err := svc.Login(ctx, guest.Username, password); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("a guest account was signed in to with %q: %v", password, err)
+		}
+	}
+	track := &store.Track{Title: "kept"}
+	if err := db.CreateTrack(ctx, track); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddFavorite(ctx, guest.ID, track.ID, 40); err != nil {
+		t.Fatal(err)
+	}
+
+	user, token, err := svc.Register(ctx, "kyle", "hunter2", guest)
+	if err != nil {
+		t.Fatalf("Register as a guest: %v", err)
+	}
+	if user.ID != guest.ID || user.Guest || user.Username != "kyle" {
+		t.Fatalf("the claimed account = %+v, want the guest's own id as an ordinary account", user)
+	}
+	if ratings, _ := db.FavoriteRatings(ctx, user.ID); ratings[track.ID] != 40 {
+		t.Fatalf("the guest's favourite did not stay with the account: %v", ratings)
+	}
+	if _, err := svc.Authenticate(ctx, token); err != nil {
+		t.Fatalf("the new token: %v", err)
+	}
+	if _, _, err := svc.Login(ctx, "kyle", "hunter2"); err != nil {
+		t.Fatalf("the claimed account cannot be signed in to: %v", err)
+	}
+	// A name somebody has is still refused, and the guest stays a guest.
+	other, _, err := svc.Guest(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.DisplayName != "Guest" {
+		t.Fatalf("an unnamed guest is called %q", other.DisplayName)
+	}
+	if _, _, err := svc.Register(ctx, "kyle", "x", other); !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("a taken name was given to a guest: %v", err)
+	}
+	if still, err := db.User(ctx, other.ID); err != nil || !still.Guest {
+		t.Fatalf("a refused sign-up changed the guest: %+v, %v", still, err)
+	}
+}
+
+// Signing in to an account that already exists brings the guest's things onto
+// it, the account's own winning where both have the same one.
+func TestGuestAccountIsMergedIntoTheAccountSignedInTo(t *testing.T) {
+	svc, db := newTestService(t, nil)
+	ctx := context.Background()
+
+	account, _, err := svc.Register(ctx, "kyle", "hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, guestToken, err := svc.Guest(ctx, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := &store.Track{Title: "both have it"}
+	onlyGuest := &store.Track{Title: "the guest's"}
+	for _, track := range []*store.Track{both, onlyGuest} {
+		if err := db.CreateTrack(ctx, track); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AddFavorite(ctx, account.ID, both.ID, 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddFavorite(ctx, guest.ID, both.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddFavorite(ctx, guest.ID, onlyGuest.ID, 30); err != nil {
+		t.Fatal(err)
+	}
+	mine := &store.Playlist{UserID: account.ID, Name: "mine"}
+	theirs := &store.Playlist{UserID: guest.ID, Name: "made as a guest"}
+	for _, playlist := range []*store.Playlist{mine, theirs} {
+		if err := db.CreatePlaylist(ctx, playlist); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.RecordPlay(ctx, &store.PlayRecord{UserID: guest.ID, TrackID: onlyGuest.ID, StartedAt: time.Now(), PlayedMs: 1000}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A wrong password moves nothing.
+	if _, _, err := svc.Login(ctx, "kyle", "wrong", guest); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("a wrong password signed in: %v", err)
+	}
+	if _, err := db.User(ctx, guest.ID); err != nil {
+		t.Fatalf("a failed sign-in removed the guest: %v", err)
+	}
+
+	user, _, err := svc.Login(ctx, "kyle", "hunter2", guest)
+	if err != nil {
+		t.Fatalf("Login as a guest: %v", err)
+	}
+	if user.ID != account.ID {
+		t.Fatalf("signed in as %s, want the account", user.ID)
+	}
+	ratings, err := db.FavoriteRatings(ctx, account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ratings[both.ID] != 50 {
+		t.Errorf("the account's own rating was overwritten by the guest's: %d", ratings[both.ID])
+	}
+	if ratings[onlyGuest.ID] != 30 {
+		t.Errorf("the guest's favourite did not come over: %v", ratings)
+	}
+	lists, err := db.PlaylistsForUser(ctx, account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, list := range lists {
+		names[list.Name] = true
+	}
+	if !names["mine"] || !names["made as a guest"] {
+		t.Errorf("playlists after the merge = %v", names)
+	}
+	if plays, err := db.History(ctx, account.ID, 10); err != nil || len(plays) != 1 {
+		t.Errorf("the guest's history did not come over: %v, %v", plays, err)
+	}
+	if _, err := db.User(ctx, guest.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the guest account outlived the merge: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, guestToken); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("the guest's token still works: %v", err)
+	}
+}
+
+// A guest account nobody can get back to is removed; one in use is kept, and
+// its session is renewed rather than left to run out.
+func TestGuestAccountsLiveAsLongAsTheirSession(t *testing.T) {
+	svc, db := newTestService(t, nil)
+	ctx := context.Background()
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+
+	gone, _, err := svc.Guest(ctx, "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, keptToken, err := svc.Guest(ctx, "kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Twenty days on, the second guest is still about: past half its session,
+	// so the visit renews it.
+	now = now.Add(20 * 24 * time.Hour)
+	if _, err := svc.Authenticate(ctx, keptToken); err != nil {
+		t.Fatal(err)
+	}
+	// Another twenty: the first guest's session has run out, the second's has not.
+	now = now.Add(20 * 24 * time.Hour)
+	if _, err := svc.Authenticate(ctx, keptToken); err != nil {
+		t.Fatalf("a guest who kept visiting was signed out: %v", err)
+	}
+	// The next session anybody is issued clears out what cannot be reached.
+	if _, _, err := svc.Guest(ctx, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.User(ctx, gone.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a guest with no session left was kept: %v", err)
+	}
+	if _, err := db.User(ctx, kept.ID); err != nil {
+		t.Errorf("a guest still in use was removed: %v", err)
+	}
+}
+
+// A server that insists on a login hands out no guest accounts.
+func TestGuestAccountsAreRefusedWhereLoginIsRequired(t *testing.T) {
+	svc, _ := newTestService(t, func(cfg *config.Config) { cfg.RequireLogin = true })
+	if _, _, err := svc.Guest(context.Background(), "x"); !errors.Is(err, ErrGuestsClosed) {
+		t.Fatalf("Guest on a login-only server: %v", err)
+	}
+}

@@ -681,3 +681,69 @@ func TestRequesterOfNamesWhoAsked(t *testing.T) {
 		t.Errorf("signed in = %q, want the account over the member header", got)
 	}
 }
+
+// A visitor is handed an account without signing up, can use what only
+// accounts could, and keeps it all when they sign up from it.
+func TestGuestAccountOverHTTP(t *testing.T) {
+	// The sign-in budget is not what this is about, and the journey below
+	// spends more of it in a millisecond than a person does in a minute.
+	c := newHTTPTestServer(t, func(cfg *config.Config) { cfg.RateLimit.LoginPerMinute = 0 })
+
+	var me map[string]any
+	c.decode(c.do(http.MethodGet, "/api/v1/me", "", nil), &me)
+	if me["guestAccounts"] != true {
+		t.Fatalf("the server does not say it gives guest accounts: %v", me)
+	}
+
+	rec := c.do(http.MethodPost, "/api/v1/auth/guest", "", map[string]string{"name": "Sofa"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("guest = %d %s", rec.Code, rec.Body.String())
+	}
+	var guest authResponse
+	c.decode(rec, &guest)
+	if guest.Token == "" || !guest.User.Guest {
+		t.Fatalf("guest answer = %+v", guest)
+	}
+	// Asking again as that guest is the same account, not another one.
+	var again authResponse
+	c.decode(c.do(http.MethodPost, "/api/v1/auth/guest", guest.Token, nil), &again)
+	if again.User.ID != guest.User.ID {
+		t.Fatalf("a second ask made a second guest: %s then %s", guest.User.ID, again.User.ID)
+	}
+
+	c.decode(c.do(http.MethodGet, "/api/v1/me", guest.Token, nil), &me)
+	if me["authenticated"] != true || me["guest"] != true || me["displayName"] != "Sofa" {
+		t.Fatalf("me as a guest = %v", me)
+	}
+	// What only an account could do: a playlist of their own.
+	rec = c.do(http.MethodPost, "/api/v1/me/playlists", guest.Token, map[string]string{"name": "made as a guest"})
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("a guest could not make a playlist: %d %s", rec.Code, rec.Body.String())
+	}
+	// A guest has no password to change.
+	rec = c.do(http.MethodPost, "/api/v1/me/password", guest.Token, map[string]string{"currentPassword": "", "newPassword": "x"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("a guest changing a password = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Signing up from the guest account keeps its id and what is on it.
+	rec = c.do(http.MethodPost, "/api/v1/auth/register", guest.Token, map[string]string{"username": "sofa", "password": "hunter2"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register as a guest = %d %s", rec.Code, rec.Body.String())
+	}
+	var account authResponse
+	c.decode(rec, &account)
+	if account.User.ID != guest.User.ID || account.User.Guest {
+		t.Fatalf("the account = %+v, want the guest's own id and no longer a guest", account.User)
+	}
+	rec = c.do(http.MethodGet, "/api/v1/me/playlists", account.Token, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "made as a guest") {
+		t.Fatalf("the playlist made as a guest is not on the account: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A login-only server hands none out, and says so.
+	closed := newHTTPTestServer(t, func(cfg *config.Config) { cfg.RequireLogin = true })
+	if rec := closed.do(http.MethodPost, "/api/v1/auth/guest", "", nil); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Fatalf("a login-only server gave a guest account: %d", rec.Code)
+	}
+}

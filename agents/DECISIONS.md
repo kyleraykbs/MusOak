@@ -1,5 +1,29 @@
 # Decisions
 
+## 2026-11-30 A room member carries how many places they are listening from
+- Decision: `Member.devices` in a room snapshot is the member's open event
+  sockets (`Manager.connections`). Events about a member do not carry it.
+- Why: a client asks it before leaving, to offer "this device" or "all devices";
+  leaving on one device is just that device's socket closing, which the server
+  already treats as not a leave while another is open.
+- Reversible: yes.
+
+## 2026-11-30 Visitors get guest accounts
+- Decision: `POST /auth/guest {name}` makes a real `users` row with `guest = 1`,
+  a random `guest-<hex>` username, the name as display name, no password, and a
+  session. Every endpoint treats it as an account. `register` called with a
+  guest's token claims that row in place (`ClaimGuest`: same id, so nothing
+  moves); `login` with a guest's token merges the guest into the account
+  (`MergeUser`: rows that do not collide move, the account's own win, the guest
+  row is deleted). Guests are refused where `requireLogin` is on, cannot be
+  signed in to, are left out of user search and the user count, have their
+  session renewed while it is used, and are deleted once no session is left.
+  Creation shares the sign-in rate limit.
+- Why: a visitor could look and listen and nothing else - no playlists,
+  favourites, imports or history, and a room called them "web" - and there was
+  nowhere for any of it to be carried over from when they signed up.
+- Reversible: the column and the endpoints, yes; a merge is not undone.
+
 ## 2026-11-30 yt-dlp comes from its own nixpkgs pin
 - Decision: the flake has a second nixpkgs input, `nixpkgs-ytdlp`, and the
   server's PATH and the dev shell take `yt-dlp` from it. Bump it alone with

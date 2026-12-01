@@ -296,7 +296,7 @@ func (d *DB) SearchUsers(ctx context.Context, query string, limit int) ([]User, 
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
 	rows, err := d.db.QueryContext(ctx, `
 		SELECT `+publicUserColumns+` FROM users
-		WHERE username LIKE ? ESCAPE '\' OR display_name LIKE ? ESCAPE '\'
+		WHERE guest = 0 AND (username LIKE ? ESCAPE '\' OR display_name LIKE ? ESCAPE '\')
 		ORDER BY username
 		LIMIT ?`, pattern, pattern, limit)
 	if err != nil {
@@ -308,7 +308,7 @@ func (d *DB) SearchUsers(ctx context.Context, query string, limit int) ([]User, 
 // CountUsers is how many accounts the server holds.
 func (d *DB) CountUsers(ctx context.Context) (int, error) {
 	var total int
-	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&total); err != nil {
+	if err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE guest = 0`).Scan(&total); err != nil {
 		return 0, mapErr(err)
 	}
 	return total, nil

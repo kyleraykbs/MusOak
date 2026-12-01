@@ -49,6 +49,11 @@ type Member struct {
 	// IconVersion changes when that picture does, so the panel fetches the new
 	// one instead of the copy its browser has been holding.
 	IconVersion int `json:"iconVersion,omitempty"`
+	// Devices is how many event sockets this member has open right now: two or
+	// more is the same person listening in more than one place, which is what
+	// a client asks about before it leaves the room for all of them. Only a
+	// snapshot carries it; the events about a member do not.
+	Devices int `json:"devices,omitempty"`
 }
 
 // QueueItem is one entry of a member's queue: the row the queue lists and the
@@ -1641,7 +1646,9 @@ func (m *Manager) snapshotLocked(room *room) *Snapshot {
 	}
 	for _, memberID := range room.order {
 		if member, ok := room.members[memberID]; ok {
-			snapshot.Members = append(snapshot.Members, *member)
+			seen := *member
+			seen.Devices = m.connections[memberID]
+			snapshot.Members = append(snapshot.Members, seen)
 		}
 	}
 	snapshot.Current = m.viewLocked(room, nowMs)

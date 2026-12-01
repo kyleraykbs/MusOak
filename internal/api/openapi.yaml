@@ -446,6 +446,43 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /api/v1/auth/guest:
+    post:
+      tags: [auth]
+      summary: Get a guest account
+      description: |
+        Gives a visitor an account of their own to keep playlists, favourites
+        and history in, and a session for it. `name` is what other people see;
+        it can be changed like any display name. Nothing can sign in to a guest
+        account: it is claimed by calling `register` with its token (the same
+        account takes the username and password and keeps everything), or folded
+        into an existing account by calling `login` with its token. A guest
+        account whose last session has gone is removed. Refused where the
+        server requires a login. A caller who already has a token is answered
+        with their own account.
+      operationId: guest
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 64 }
+      responses:
+        "201":
+          description: The guest account and a session token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "200":
+          description: The caller was already somebody; their own account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /api/v1/auth/logout:
     post:
       tags: [auth]

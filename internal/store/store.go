@@ -111,6 +111,11 @@ type User struct {
 	IconVersion  int
 	LastPlayedAt time.Time
 	CreatedAt    time.Time
+	// Guest marks an account nobody has put a username and password on yet:
+	// made for a visitor so that they have somewhere to keep playlists,
+	// favourites and history, and either claimed (it becomes an ordinary
+	// account) or folded into the account they sign in to.
+	Guest bool
 	// SearchPlatforms is the platforms this account wants a search to ask by
 	// default. It is empty when the account never chose, in which case the
 	// client's own default applies.
@@ -225,6 +230,17 @@ type UserRepo interface {
 	UserByUsername(ctx context.Context, username string) (*User, error)
 	// CountUsers is how many accounts the server holds.
 	CountUsers(ctx context.Context) (int, error)
+	// ClaimGuest turns a guest account into an ordinary one, in place: it
+	// takes the username and password and stops being a guest, keeping its id
+	// and so everything that hangs off it. ErrConflict when the name is taken,
+	// ErrNotFound when the account is not a guest.
+	ClaimGuest(ctx context.Context, id uuid.UUID, username, passwordHash string) error
+	// MergeUser moves everything one account holds onto another and deletes
+	// the first. Where both hold the same thing, the one being kept wins.
+	MergeUser(ctx context.Context, from, into uuid.UUID) error
+	// DeleteAbandonedGuests removes guest accounts with no session left: a
+	// visitor who never came back, and nothing they could sign in to.
+	DeleteAbandonedGuests(ctx context.Context) (int, error)
 	// SetSearchPlatforms replaces the platforms a search asks by default; an
 	// empty list clears the preference.
 	SetSearchPlatforms(ctx context.Context, userID uuid.UUID, platforms []string) error
@@ -236,6 +252,8 @@ type SessionRepo interface {
 	Session(ctx context.Context, tokenHash string) (*Session, error)
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int, error)
+	// ExtendSession moves a session's expiry.
+	ExtendSession(ctx context.Context, tokenHash string, expiresAt time.Time) error
 }
 
 // FavoriteRepo stores per-user track favorites and their saved ratings. Ratings are integer tenths (1..50).
@@ -439,6 +457,11 @@ func addReleaseReadAt(ctx context.Context, tx *sql.Tx) error {
 // addMediaLoudness is where each stored file's measured loudness is kept.
 // Unknown is NULL: a file stored before this, or one ffmpeg could not measure,
 // is measured later by the background pass, and played unlevelled until then.
+// addGuestAccounts marks the accounts made for visitors who have not signed up.
+func addGuestAccounts(ctx context.Context, tx *sql.Tx) error {
+	return addColumnUnlessPresent(ctx, tx, "users", "guest", "INTEGER NOT NULL DEFAULT 0")
+}
+
 func addMediaLoudness(ctx context.Context, tx *sql.Tx) error {
 	return addColumnUnlessPresent(ctx, tx, "media_files", "loudness_lufs", "REAL")
 }
@@ -500,6 +523,7 @@ var migrations = []migration{
 	{version: 25, name: "retention indexes", sql: schemaV25},
 	{version: 26, name: "media loudness", apply: addMediaLoudness},
 	{version: 27, name: "release read stamps", apply: addReleaseReadAt},
+	{version: 28, name: "guest accounts", apply: addGuestAccounts},
 }
 
 // addReleaseKinds records what a release is. An artist's page mixes records with

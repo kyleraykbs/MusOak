@@ -630,6 +630,20 @@ func (c *Client) Register(ctx context.Context, username, password string) (*Auth
 	return &out, nil
 }
 
+// Guest asks for a guest account - somewhere of this visitor's own to keep
+// playlists, favourites and history before they have signed up - and stores
+// its session token on the client. Register or Login called afterwards, with
+// that token still set, turns the guest into, or folds it into, a real account.
+func (c *Client) Guest(ctx context.Context, name string) (*Auth, error) {
+	var out Auth
+	body := map[string]string{"name": name}
+	if err := c.do(ctx, http.MethodPost, "/api/v1/auth/guest", body, &out); err != nil {
+		return nil, err
+	}
+	c.SetToken(out.Token)
+	return &out, nil
+}
+
 // Login authenticates and stores the session token on the client.
 func (c *Client) Login(ctx context.Context, username, password string) (*Auth, error) {
 	var out Auth

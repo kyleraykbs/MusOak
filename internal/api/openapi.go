@@ -66,6 +66,7 @@ func (s *Server) routeTable() []route {
 
 		{"POST /api/v1/auth/register", s.handleRegister},
 		{"POST /api/v1/auth/login", s.handleLogin},
+		{"POST /api/v1/auth/guest", s.handleGuest},
 		{"POST /api/v1/auth/logout", s.handleLogout},
 		{"GET /api/v1/me", s.handleMe},
 		{"GET /api/v1/me/favorites", s.handleFavoritesList},

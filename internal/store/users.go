@@ -23,13 +23,103 @@ func (d *DB) CreateUser(ctx context.Context, u *User) error {
 		return err
 	}
 	_, err = d.db.ExecContext(ctx,
-		`INSERT INTO users (id, username, password_hash, display_name, icon_url, search_platforms, last_played_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.ID.String(), u.Username, u.PasswordHash, u.DisplayName, u.IconURL, platforms, u.LastPlayedAt.UnixMilli(), u.CreatedAt.UnixMilli())
+		`INSERT INTO users (id, username, password_hash, display_name, icon_url, search_platforms, last_played_at, created_at, guest)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID.String(), u.Username, u.PasswordHash, u.DisplayName, u.IconURL, platforms, u.LastPlayedAt.UnixMilli(), u.CreatedAt.UnixMilli(), u.Guest)
 	return mapErr(err)
 }
 
-const userColumns = `id, username, password_hash, display_name, icon_url, icon_version, search_platforms, last_played_at, created_at`
+const userColumns = `id, username, password_hash, display_name, icon_url, icon_version, search_platforms, last_played_at, created_at, guest`
+
+// ClaimGuest turns a guest account into an ordinary one, in place.
+func (d *DB) ClaimGuest(ctx context.Context, id uuid.UUID, username, passwordHash string) error {
+	res, err := d.db.ExecContext(ctx,
+		`UPDATE users SET username = ?, password_hash = ?, guest = 0 WHERE id = ? AND guest = 1`,
+		username, passwordHash, id.String())
+	if err != nil {
+		return mapErr(err)
+	}
+	return rowsAffectedOrNotFound(res)
+}
+
+// mergeMoves is what one account hands to another when the two become one:
+// each statement moves the rows that do not collide with one the kept account
+// already has, and the delete of the old account then takes whatever was left
+// behind (its own copy of a favourite both had, say) with it.
+var mergeMoves = []string{
+	`UPDATE OR IGNORE favorites SET user_id = :into WHERE user_id = :from`,
+	`UPDATE playlists SET user_id = :into WHERE user_id = :from`,
+	// The moved playlists go after the ones already there, in their own order.
+	`UPDATE playlist_order SET user_id = :into,
+	        sort_order = sort_order + 1 + COALESCE((SELECT MAX(sort_order) FROM playlist_order WHERE user_id = :into), 0)
+	  WHERE user_id = :from`,
+	`UPDATE uploads SET user_id = :into WHERE user_id = :from`,
+	`UPDATE variants SET uploader_user_id = :into WHERE uploader_user_id = :from`,
+	`UPDATE play_history SET user_id = :into WHERE user_id = :from`,
+	`UPDATE votes SET user_id = :into WHERE user_id = :from`,
+	`UPDATE OR IGNORE variant_votes SET user_id = :into WHERE user_id = :from`,
+	`UPDATE OR IGNORE user_track_preference SET user_id = :into WHERE user_id = :from`,
+	`UPDATE OR IGNORE playback_state SET user_id = :into WHERE user_id = :from`,
+	// People: never a row that would pair the kept account with itself.
+	`UPDATE OR IGNORE friendships SET user_id = :into WHERE user_id = :from AND friend_id <> :into`,
+	`UPDATE OR IGNORE friendships SET friend_id = :into WHERE friend_id = :from AND user_id <> :into`,
+	`UPDATE OR IGNORE user_ignores SET user_id = :into WHERE user_id = :from AND ignored_id <> :into`,
+	`UPDATE OR IGNORE user_ignores SET ignored_id = :into WHERE ignored_id = :from AND user_id <> :into`,
+	`UPDATE shares SET from_user = :into WHERE from_user = :from AND to_user <> :into`,
+	`UPDATE shares SET to_user = :into WHERE to_user = :from AND from_user <> :into`,
+	`UPDATE notifications SET user_id = :into WHERE user_id = :from`,
+	// Tables with no foreign key to clear them when the account goes.
+	`DELETE FROM play_history WHERE user_id = :from`,
+	`DELETE FROM playback_state WHERE user_id = :from`,
+	`DELETE FROM users WHERE id = :from`,
+}
+
+// MergeUser moves everything `from` holds onto `into` and deletes `from`.
+func (d *DB) MergeUser(ctx context.Context, from, into uuid.UUID) error {
+	if from == into {
+		return nil
+	}
+	return d.withTx(ctx, func(tx *sql.Tx) error {
+		for _, statement := range mergeMoves {
+			if _, err := tx.ExecContext(ctx, statement,
+				sql.Named("from", from.String()), sql.Named("into", into.String())); err != nil {
+				return mapErr(err)
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteAbandonedGuests removes guest accounts that have no session left.
+func (d *DB) DeleteAbandonedGuests(ctx context.Context) (int, error) {
+	var removed int
+	err := d.withTx(ctx, func(tx *sql.Tx) error {
+		const gone = `(SELECT id FROM users WHERE guest = 1 AND id NOT IN (SELECT user_id FROM sessions))`
+		for _, statement := range []string{
+			`DELETE FROM play_history WHERE user_id IN ` + gone,
+			`DELETE FROM playback_state WHERE user_id IN ` + gone,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return mapErr(err)
+			}
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE guest = 1 AND id NOT IN (SELECT user_id FROM sessions)`)
+		if err != nil {
+			return mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		removed = int(n)
+		return err
+	})
+	return removed, err
+}
+
+// ExtendSession moves a session's expiry.
+func (d *DB) ExtendSession(ctx context.Context, tokenHash string, expiresAt time.Time) error {
+	_, err := d.db.ExecContext(ctx,
+		`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`, expiresAt.UnixMilli(), tokenHash)
+	return mapErr(err)
+}
 
 // User returns the account by id.
 func (d *DB) User(ctx context.Context, id uuid.UUID) (*User, error) {
@@ -51,7 +141,7 @@ func scanUser(row rowScanner) (*User, error) {
 		created    int64
 		lastPlayed int64
 	)
-	if err := row.Scan(&id, &u.Username, &u.PasswordHash, &u.DisplayName, &u.IconURL, &u.IconVersion, &searchRaw, &lastPlayed, &created); err != nil {
+	if err := row.Scan(&id, &u.Username, &u.PasswordHash, &u.DisplayName, &u.IconURL, &u.IconVersion, &searchRaw, &lastPlayed, &created, &u.Guest); err != nil {
 		return nil, mapErr(err)
 	}
 	var err error

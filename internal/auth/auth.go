@@ -53,6 +53,8 @@ var (
 	ErrInvalidToken = errors.New("invalid or expired token")
 	// ErrInvalidInput means the username or password fails the policy.
 	ErrInvalidInput = errors.New("invalid username or password format")
+	// ErrGuestsClosed means this server gives out no guest accounts.
+	ErrGuestsClosed = errors.New("this server needs an account")
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
@@ -89,7 +91,12 @@ func (s *Service) RegistrationOpen() bool { return s.cfg.RegistrationOpen }
 func (s *Service) RequireLogin() bool { return s.cfg.RequireLogin }
 
 // Register creates an account and returns it with a fresh session token.
-func (s *Service) Register(ctx context.Context, username, password string) (*store.User, string, error) {
+//
+// A caller who arrived as a guest (the optional last argument) keeps the
+// account they have been using: it takes the name and the password and stops
+// being a guest, so the playlists, favourites and history on it never have to
+// move anywhere.
+func (s *Service) Register(ctx context.Context, username, password string, guest ...*store.User) (*store.User, string, error) {
 	if !s.cfg.RegistrationOpen {
 		return nil, "", ErrRegistrationClosed
 	}
@@ -99,6 +106,24 @@ func (s *Service) Register(ctx context.Context, username, password string) (*sto
 	hash, err := HashPassword(password)
 	if err != nil {
 		return nil, "", err
+	}
+	if from := guestOf(guest); from != nil {
+		if err := s.db.ClaimGuest(ctx, from.ID, username, hash); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return nil, "", ErrUsernameTaken
+			}
+			return nil, "", err
+		}
+		user, err := s.db.User(ctx, from.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		token, err := s.issue(ctx, user.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		s.logger.Info("guest registered", "user", user.Username)
+		return user, token, nil
 	}
 	user := &store.User{Username: username, PasswordHash: hash}
 	if err := s.db.CreateUser(ctx, user); err != nil {
@@ -115,8 +140,67 @@ func (s *Service) Register(ctx context.Context, username, password string) (*sto
 	return user, token, nil
 }
 
+// guestOf is the guest account a caller arrived as, when they did.
+func guestOf(guest []*store.User) *store.User {
+	if len(guest) == 0 || guest[0] == nil || !guest[0].Guest {
+		return nil
+	}
+	return guest[0]
+}
+
+// GuestsAllowed reports whether a visitor may be given a guest account: only
+// where the server does not insist on a login, since a guest account is a way
+// in that nobody handed out.
+func (s *Service) GuestsAllowed() bool { return !s.cfg.RequireLogin }
+
+// maxGuestNameBytes bounds the name a guest may pick, as a display name is.
+const maxGuestNameBytes = 64
+
+// Guest makes an account for a visitor who has not signed up, and a session
+// for it. The name is what other people see; nothing can sign in to the
+// account with a password until it is claimed (see Register).
+func (s *Service) Guest(ctx context.Context, name string) (*store.User, string, error) {
+	if !s.GuestsAllowed() {
+		return nil, "", ErrGuestsClosed
+	}
+	name = strings.TrimSpace(name)
+	if len(name) > maxGuestNameBytes {
+		return nil, "", fmt.Errorf("%w: that name is too long", ErrInvalidInput)
+	}
+	if name == "" {
+		name = "Guest"
+	}
+	var user *store.User
+	// The handle is random and only has to be unique; a collision is a retry.
+	for attempt := 0; attempt < 5 && user == nil; attempt++ {
+		raw := make([]byte, 6)
+		if _, err := rand.Read(raw); err != nil {
+			return nil, "", fmt.Errorf("auth: generate guest name: %w", err)
+		}
+		candidate := &store.User{Username: "guest-" + hex.EncodeToString(raw), DisplayName: name, Guest: true}
+		switch err := s.db.CreateUser(ctx, candidate); {
+		case err == nil:
+			user = candidate
+		case !errors.Is(err, store.ErrConflict):
+			return nil, "", err
+		}
+	}
+	if user == nil {
+		return nil, "", errors.New("auth: could not name a guest account")
+	}
+	token, err := s.issue(ctx, user.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	return user, token, nil
+}
+
 // Login verifies credentials and returns a fresh session token.
-func (s *Service) Login(ctx context.Context, username, password string) (*store.User, string, error) {
+//
+// A caller who arrived as a guest (the optional last argument) brings what the
+// guest made with them: it is moved onto the account signed in to, which keeps
+// its own wherever both hold the same thing, and the guest account is removed.
+func (s *Service) Login(ctx context.Context, username, password string, guest ...*store.User) (*store.User, string, error) {
 	user, err := s.db.UserByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -127,6 +211,12 @@ func (s *Service) Login(ctx context.Context, username, password string) (*store.
 		}
 		return nil, "", err
 	}
+	// A guest account has no password, and "no password" is not one anything
+	// matches.
+	if user.Guest || user.PasswordHash == "" {
+		_, _ = VerifyPassword(password, s.dummy())
+		return nil, "", ErrInvalidCredentials
+	}
 	ok, err := VerifyPassword(password, user.PasswordHash)
 	if err != nil {
 		s.logger.Error("stored password hash is malformed", "user", user.Username, "error", err)
@@ -134,6 +224,15 @@ func (s *Service) Login(ctx context.Context, username, password string) (*store.
 	}
 	if !ok {
 		return nil, "", ErrInvalidCredentials
+	}
+	if from := guestOf(guest); from != nil && from.ID != user.ID {
+		if err := s.db.MergeUser(ctx, from.ID, user.ID); err != nil {
+			// The sign-in is still good; what failed is the carrying over, and
+			// the guest account is left as it was.
+			s.logger.Warn("auth: could not carry a guest's things over", "user", user.Username, "error", err)
+		} else {
+			s.logger.Info("guest merged into account", "user", user.Username)
+		}
 	}
 	token, err := s.issue(ctx, user.ID)
 	if err != nil {
@@ -180,6 +279,14 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*store.User, 
 		// what to do with an error that is not an authentication failure.
 		return nil, fmt.Errorf("auth: read the session's account: %w", err)
 	}
+	// A guest cannot sign in again, so their session is the only way back to
+	// what they made: it is renewed while it is used, once half of it is gone,
+	// rather than ending thirty days after the first visit.
+	if user.Guest && session.ExpiresAt.Sub(s.now()) < SessionTTL/2 {
+		if err := s.db.ExtendSession(ctx, session.TokenHash, s.now().Add(SessionTTL)); err != nil {
+			s.logger.Warn("auth: extend a guest session", "error", err)
+		}
+	}
 	return user, nil
 }
 
@@ -203,6 +310,12 @@ func (s *Service) issue(ctx context.Context, userID uuid.UUID) (string, error) {
 		s.logger.Warn("auth: prune sessions", "error", err)
 	} else if pruned > 0 {
 		s.logger.Debug("auth: pruned expired sessions", "count", pruned)
+	}
+	// A guest whose last session has gone is an account nobody can reach.
+	if removed, err := s.db.DeleteAbandonedGuests(ctx); err != nil {
+		s.logger.Warn("auth: prune guest accounts", "error", err)
+	} else if removed > 0 {
+		s.logger.Info("auth: removed guest accounts nobody can reach", "count", removed)
 	}
 	return token, nil
 }

@@ -171,6 +171,9 @@ func (s *Server) handleMePassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if refuseGuest(w, user) {
+		return
+	}
 	var req passwordChangeRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -212,6 +215,9 @@ func (s *Server) handleMeUsername(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if refuseGuest(w, user) {
+		return
+	}
 	var req usernameChangeRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -246,4 +252,15 @@ func (s *Server) handleMeUsername(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, accountUser(updated))
+}
+
+// refuseGuest answers for a guest account asking to change sign-in details it
+// does not have: a guest gets a username and a password by registering, which
+// claims the account they are using.
+func refuseGuest(w http.ResponseWriter, user *store.User) bool {
+	if !user.Guest {
+		return false
+	}
+	writeError(w, http.StatusForbidden, "create an account first: a guest has no username or password to change")
+	return true
 }
