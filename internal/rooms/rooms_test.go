@@ -1717,9 +1717,11 @@ func TestARoomsModeSettlesWhereItsMembersAreAndWhatBecomesOfTheirSongs(t *testin
 		hostKeep, guestKeep   Keep
 	}{
 		{ModeSpeaker, PlaceHere, PlaceHere, KeepLeave, KeepLeave},
-		{ModeRemote, PlaceRemote, PlaceRemote, KeepBrief, KeepBrief},
+		// Songs wait through a dropped connection wherever somebody is, and go
+		// when they leave.
+		{ModeRemote, PlaceRemote, PlaceRemote, KeepLeave, KeepLeave},
 		// A hybrid room asks, so a member has no place until they answer.
-		{"", PlaceHere, "", KeepLeave, KeepBrief},
+		{"", PlaceHere, "", KeepLeave, KeepLeave},
 	} {
 		room, err := f.m.CreateRoom(CreateOptions{Name: "r", Mode: tc.mode}, guest("host"))
 		if err != nil {
@@ -1786,8 +1788,8 @@ func TestAMemberSaysWhereTheyAreAndWhatToDoWithTheirSongs(t *testing.T) {
 	if snap, err = f.m.Join(room.ID, Member{ID: "dad", Name: "dad", Place: PlaceRemote}, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if dad := memberOf(snap, "dad"); dad.Place != PlaceRemote || dad.Keep != KeepBrief {
-		t.Fatalf("dad = %q/%q, want remote/brief", dad.Place, dad.Keep)
+	if dad := memberOf(snap, "dad"); dad.Place != PlaceRemote || dad.Keep != KeepLeave {
+		t.Fatalf("dad = %q/%q, want remote/leave", dad.Place, dad.Keep)
 	}
 	bad := Place("moon")
 	if _, err := f.m.UpdateMember(room.ID, "mum", MemberSettings{Place: &bad}); !errors.Is(err, ErrInvalidPlace) {
@@ -1800,13 +1802,16 @@ func TestAMemberSaysWhereTheyAreAndWhatToDoWithTheirSongs(t *testing.T) {
 
 // Somebody listening from elsewhere who has been gone three minutes loses their
 // waiting songs - not the one that is on - and stays in the room, away.
-func TestARemoteMemberGoneForAFewMinutesLosesTheirSongs(t *testing.T) {
+func TestAMemberOnBriefGoneForAFewMinutesLosesTheirSongs(t *testing.T) {
 	f := newFixture(t, nil)
 	room, err := f.m.CreateRoom(CreateOptions{Name: "far", Mode: ModeRemote}, guest("kyle"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.m.Join(room.ID, guest("mum"), "", ""); err != nil {
+	// Nobody starts on brief any more; it is a choice.
+	mum := guest("mum")
+	mum.Keep = KeepBrief
+	if _, err := f.m.Join(room.ID, mum, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	f.attach("kyle")

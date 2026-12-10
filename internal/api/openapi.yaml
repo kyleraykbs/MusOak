@@ -3631,7 +3631,7 @@ components:
       description: |
         Where a member is listening from. `here` is in the room with the
         speaker: a client mutes its own player. Saying a place without a keep
-        policy takes the place's usual one (`here`: `leave`, `remote`: `brief`).
+        policy takes the usual one, `leave`.
     RoomKeep:
       type: string
       enum: [always, leave, brief]
@@ -3639,8 +3639,8 @@ components:
         What becomes of a member's queued songs when the member goes. `always`
         keeps them through a dropped connection and through Leave. `leave`
         keeps them through a dropped connection and drops them on Leave.
-        `brief` drops them on Leave, and after three minutes away. The song
-        that is on plays out under all of them.
+        `brief` drops them on Leave, and after three minutes away. Everybody
+        starts on `leave`. The song that is on plays out under all of them.
 
     RoomMember:
       type: object

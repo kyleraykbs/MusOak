@@ -1,5 +1,12 @@
 # Decisions
 
+## 2026-12-09 Everybody's songs wait until they leave
+- Decision: `keepFor` starts every member on `leave` (songs kept through a
+  dropped connection, dropped on Leave) whatever their place; `brief` is now
+  only a choice.
+- Why: Kyle: the default "should be keep them if I drop out, remove them if I
+  leave", in the bot's rooms and in general.
+
 ## 2026-12-09 An account is never asked for the server password again
 - Decision: GET /api/v1/gate gives a device with a live session a gate pass
   (`mgp_` + 32 random bytes, stored hashed in `gate_passes`, cascading with

@@ -43,8 +43,7 @@ const (
 	// else's is muted, and what they queue stays through a dropped connection.
 	ModeSpeaker Mode = "speaker"
 	// ModeRemote is everybody somewhere else, each hearing it on their own
-	// device; somebody gone for a few minutes has left, and their songs with
-	// them.
+	// device.
 	ModeRemote Mode = "remote"
 	// ModeHybrid is some of each: every member says which they are.
 	ModeHybrid Mode = "hybrid"
@@ -85,14 +84,13 @@ func validKeep(keep Keep) bool {
 	return keep == KeepAlways || keep == KeepLeave || keep == KeepBrief
 }
 
-// keepFor is the policy a place starts a member on: somebody in the room with
-// the speaker is still at the party when their phone locks, and somebody
-// elsewhere who has gone quiet has most likely gone.
-func keepFor(place Place) Keep {
-	if place == PlaceHere {
-		return KeepLeave
-	}
-	return KeepBrief
+// keepFor is the policy a member starts on, wherever they are: their songs
+// wait through a dropped connection and go when they press Leave. (Until
+// 2026-12-09 somebody elsewhere started on KeepBrief; Kyle wanted a phone that
+// lost signal to keep its person's songs everywhere.) The place stays a
+// parameter: it is what the default is a default for.
+func keepFor(Place) Keep {
+	return KeepLeave
 }
 
 // Controls decides who may drive a room.
