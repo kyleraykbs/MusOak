@@ -282,6 +282,10 @@ type SessionRepo interface {
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int, error)
 	// ExtendSession moves a session's expiry.
 	ExtendSession(ctx context.Context, tokenHash string, expiresAt time.Time) error
+	// CreateGatePass and GatePassUser keep the passes a private server gives
+	// the devices of people with accounts (gatepasses.go).
+	CreateGatePass(ctx context.Context, passHash string, userID uuid.UUID) error
+	GatePassUser(ctx context.Context, passHash string) (uuid.UUID, error)
 }
 
 // FavoriteRepo stores per-user track favorites and their saved ratings. Ratings are integer tenths (1..50).
@@ -579,6 +583,7 @@ var migrations = []migration{
 	{version: 31, name: "artist aliases", apply: addArtistAliases},
 	{version: 32, name: "match check users", apply: addMatchCheckUsers},
 	{version: 33, name: "favourite choices", apply: addFavouriteChoices},
+	{version: 34, name: "gate passes", apply: addGatePasses},
 }
 
 // addFavouriteChoices separates a rating from being a favourite: a rated song

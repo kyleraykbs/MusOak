@@ -438,3 +438,36 @@ func decodeHash(encoded string) (hashParams, []byte, []byte, error) {
 	}
 	return params, salt, key, nil
 }
+
+// GatePassPrefix starts every gate pass, so a server can tell one from its
+// own password without a lookup.
+const GatePassPrefix = "mgp_"
+
+// IssueGatePass gives userID's device a pass past the server password that
+// does not expire (see store/gatepasses.go), and returns it.
+func (s *Service) IssueGatePass(ctx context.Context, userID uuid.UUID) (string, error) {
+	token, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	pass := GatePassPrefix + token
+	if err := s.db.CreateGatePass(ctx, HashToken(pass), userID); err != nil {
+		return "", err
+	}
+	return pass, nil
+}
+
+// GatePassValid reports whether pass is a gate pass of an account that still
+// exists.
+func (s *Service) GatePassValid(ctx context.Context, pass string) (bool, error) {
+	if !strings.HasPrefix(pass, GatePassPrefix) {
+		return false, nil
+	}
+	if _, err := s.db.GatePassUser(ctx, HashToken(pass)); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}

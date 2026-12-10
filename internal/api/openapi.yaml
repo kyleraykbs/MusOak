@@ -1442,9 +1442,14 @@ paths:
       summary: Whether this server asks for its password
       description: |
         A server with `serverPassword` set refuses every other request (401,
-        `serverPasswordRequired: true`) unless it carries the password in the
-        `X-MusOak-Password` header or a live session token. `required` is
-        false for a caller whose token is live. This endpoint is always open.
+        `serverPasswordRequired: true`) unless it carries the password (or a
+        gate pass) in the `X-MusOak-Password` header, or a live session token.
+        Signing in (`POST /api/v1/auth/login`) needs neither. `required` is
+        false for a caller with a live token or a gate pass. A caller with a
+        live token and no pass is given one (`pass`): sent in the header in
+        place of the password, it keeps that device past the password for good
+        - after its session ends and after the password changes - and goes
+        with its account. This endpoint is always open.
       operationId: gateStatus
       security: []
       responses:
@@ -1456,6 +1461,9 @@ paths:
                 type: object
                 properties:
                   required: { type: boolean }
+                  pass:
+                    type: string
+                    description: A gate pass for this device (`mgp_...`), only to a live session without one.
     post:
       tags: [auth]
       summary: Check the server password

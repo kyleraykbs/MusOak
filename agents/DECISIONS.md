@@ -1,5 +1,19 @@
 # Decisions
 
+## 2026-12-09 An account is never asked for the server password again
+- Decision: GET /api/v1/gate gives a device with a live session a gate pass
+  (`mgp_` + 32 random bytes, stored hashed in `gate_passes`, cascading with
+  its user), sent in `X-MusOak-Password` in place of the password. A pass
+  never expires, survives logout and a password change, and signs nobody in.
+  `/api/v1/auth/login` is open past the server password (still rate limited);
+  registering and guests still need it. Good passes are trusted for 10
+  minutes in memory. The web app keeps the pass as the session's `gate` and
+  its password question offers "I have an account".
+- Why: Lain's session expired after three weeks away (sessions last 30 days
+  from their last renewal, then are deleted) and the site asked them for the
+  password. Kyle: "If the user was ever logged in on my server it shouldn't
+  ask them. Not just one session".
+
 ## 2026-12-01 A live session passes the server password
 - Decision: a request whose bearer token is a live session needs no server
   password, and `GET /api/v1/gate` answers `required: false` for it. The

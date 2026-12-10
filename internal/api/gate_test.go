@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kyleraykbs/MusOak/internal/config"
@@ -100,6 +101,69 @@ func TestASignedInSessionNeedsNoServerPassword(t *testing.T) {
 	}
 	if got := c.doHeaders(http.MethodPost, "/api/v1/auth/register", nil,
 		map[string]string{"username": "sam", "password": "hunter2hunter2"}).Code; got != http.StatusUnauthorized {
+		t.Fatalf("signing up without the password = %d, want 401", got)
+	}
+}
+
+// Somebody with an account is never asked for the server password again on a
+// device they were in on: their session hands the device a pass, which works
+// after the session is gone and after the password changes. And they can sign
+// in without the password on a device they never used.
+func TestAnAccountIsNeverAskedForTheServerPasswordAgain(t *testing.T) {
+	c := newHTTPTestServer(t, func(cfg *config.Config) {
+		cfg.RateLimit.LoginPerMinute = 0
+	})
+	token := c.register("lain", "hunter2hunter2")
+	c.Server.cfg.ServerPassword = "open-sesame"
+
+	var answer struct {
+		Required bool   `json:"required"`
+		Pass     string `json:"pass"`
+	}
+	c.decode(c.do(http.MethodGet, "/api/v1/gate", token, nil), &answer)
+	if answer.Required || !strings.HasPrefix(answer.Pass, "mgp_") {
+		t.Fatalf("a signed-in device's gate answer = %+v, want a pass", answer)
+	}
+	pass := answer.Pass
+
+	// Signed out (or the session long expired): the pass is enough.
+	if got := c.do(http.MethodPost, "/api/v1/auth/logout", token, nil).Code; got >= 300 {
+		t.Fatalf("logout = %d", got)
+	}
+	withPass := map[string]string{"X-MusOak-Password": pass}
+	if got := c.doHeaders(http.MethodGet, "/api/v1/providers", withPass, nil).Code; got != http.StatusOK {
+		t.Fatalf("a request with the pass and no session = %d, want 200", got)
+	}
+	var again struct {
+		Required bool   `json:"required"`
+		Pass     string `json:"pass"`
+	}
+	c.decode(c.doHeaders(http.MethodGet, "/api/v1/gate", withPass, nil), &again)
+	if again.Required || again.Pass != "" {
+		t.Fatalf("the gate answer for a device with a pass = %+v, want nothing asked or given", again)
+	}
+
+	// A new password does not shut the device out.
+	c.Server.cfg.ServerPassword = "new-sesame"
+	if got := c.doHeaders(http.MethodGet, "/api/v1/providers", withPass, nil).Code; got != http.StatusOK {
+		t.Fatalf("the pass after a password change = %d, want 200", got)
+	}
+
+	// A made-up pass is nobody's.
+	bogus := map[string]string{"X-MusOak-Password": "mgp_made-up"}
+	if got := c.doHeaders(http.MethodGet, "/api/v1/providers", bogus, nil).Code; got != http.StatusUnauthorized {
+		t.Fatalf("a made-up pass = %d, want 401", got)
+	}
+
+	// A device never used before: signing in needs no server password.
+	rec := c.doHeaders(http.MethodPost, "/api/v1/auth/login", nil,
+		map[string]string{"username": "lain", "password": "hunter2hunter2"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signing in without the server password = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	// Signing up still needs it.
+	if got := c.doHeaders(http.MethodPost, "/api/v1/auth/register", nil,
+		map[string]string{"username": "stranger", "password": "hunter2hunter2"}).Code; got != http.StatusUnauthorized {
 		t.Fatalf("signing up without the password = %d, want 401", got)
 	}
 }

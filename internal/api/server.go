@@ -47,6 +47,9 @@ type Server struct {
 	logger *slog.Logger
 	mux    *http.ServeMux
 	store  *store.DB
+	// passes remembers gate passes recently found good, so the audio and
+	// artwork requests that carry one are not a lookup each (gate.go).
+	passes passCache
 	// ctx and stop are what Close cancels: the work the server starts that
 	// outlives a request (the room clock, the retention sweep).
 	ctx       context.Context
