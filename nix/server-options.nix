@@ -79,8 +79,17 @@ rec {
         default = "";
         description = ''
           Spotify application client secret. The generated configuration file
-          is world-readable in the Nix store, so pass this through `configFile`
-          from a secret manager instead.
+          is world-readable in the Nix store, so use `clientSecretFile` (or
+          `configFile`) instead.
+        '';
+      };
+      clientSecretFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/run/secrets/musoak-spotify-client-secret";
+        description = ''
+          A file holding the Spotify client secret, read by the server's user at
+          startup in place of `clientSecret`; it never enters the Nix store.
         '';
       };
     };
@@ -158,6 +167,8 @@ rec {
           enabled = cfg.providers.spotify.enable;
           clientId = cfg.providers.spotify.clientId;
           clientSecret = cfg.providers.spotify.clientSecret;
+        } // lib.optionalAttrs (cfg.providers.spotify.clientSecretFile != null) {
+          clientSecretFile = cfg.providers.spotify.clientSecretFile;
         };
       };
       defaultProviderOrder = cfg.defaultProviderOrder;

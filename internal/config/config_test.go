@@ -181,3 +181,23 @@ func TestValidateErrors(t *testing.T) {
 		})
 	}
 }
+
+// The Spotify client secret can live in its own file, out of a config that
+// lands somewhere readable.
+func TestLoadReadsTheSpotifySecretFromAFile(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "spotify")
+	if err := os.WriteFile(secret, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(writeConfig(t, `{"providers": {"spotify": {
+		"enabled": true, "clientId": "abc", "clientSecretFile": "`+secret+`"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers.Spotify.ClientSecret; got != "s3cret" {
+		t.Fatalf("client secret = %q, want the file's", got)
+	}
+	if _, err := Load(writeConfig(t, `{"providers": {"spotify": {"clientSecretFile": "/nonexistent/spotify"}}}`)); err == nil {
+		t.Fatal("a missing secret file was not an error")
+	}
+}

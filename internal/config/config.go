@@ -31,6 +31,10 @@ type SpotifySpec struct {
 	Enabled      bool   `json:"enabled"`
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
+	// ClientSecretFile names a file holding the client secret, read at
+	// startup in place of ClientSecret, so a config that lands somewhere
+	// readable (the Nix store) need not carry it.
+	ClientSecretFile string `json:"clientSecretFile"`
 }
 
 // YTMusicSpec configures the YT Music provider. Audio comes from yt-dlp, and
@@ -278,6 +282,13 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("read serverPasswordFile: %w", err)
 		}
 		cfg.ServerPassword = strings.TrimRight(string(raw), "\r\n")
+	}
+	if file := cfg.Providers.Spotify.ClientSecretFile; file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("read providers.spotify.clientSecretFile: %w", err)
+		}
+		cfg.Providers.Spotify.ClientSecret = strings.TrimSpace(string(raw))
 	}
 
 	if err := cfg.Validate(); err != nil {
