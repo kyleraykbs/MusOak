@@ -1,5 +1,20 @@
 # Decisions
 
+## 2026-12-11 Rooms end when nobody is in them; away members go after 12 hours
+- Decision: a room with nobody connected in it (`anyoneConnectedLocked`) for
+  6 hours (`nobodyHereAfter`) closes, songs or no songs. A member away for 12
+  hours (`awayRemoveAfter`) is taken out, songs and all, whatever their keep
+  policy (`member_left` with `away: true`). `POST /api/v1/rooms/{id}/end`
+  (`Manager.End`, `RoomClient.End`) ends a room for everybody: the owner may,
+  and the host when the owner is not in the room; a stand-in may not.
+- Why: Kyle found the bot's Squiddy Squad room still open long after the bot
+  left the call. A room's clock only runs while somebody listens, so a room
+  left with songs queued never ran out of them and never closed. Kyle: "If
+  someone is away for 12 hours regardless, it's fine to drop them. If the room
+  is empty for 6 hours it's fine to remove the room", and the host should have
+  a way to end the room.
+- Reversible: yes
+
 ## 2026-12-09 Everybody's songs wait until they leave
 - Decision: `keepFor` starts every member on `leave` (songs kept through a
   dropped connection, dropped on Leave) whatever their place; `brief` is now

@@ -2532,6 +2532,26 @@ paths:
         "204": { description: Gone. The last member leaving closes the room. }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/v1/rooms/{roomId}/end:
+    post:
+      tags: [rooms]
+      summary: End a room for everybody in it
+      description: |
+        For the room's owner, or its host when the owner is not in the room
+        (somebody standing in while the owner is away cannot). Everybody in it
+        gets `room_closed` with the reason "The host ended the room."
+
+        Rooms also end by themselves: when nobody has been connected in them
+        for 6 hours, songs or no songs. Somebody away for 12 hours is taken
+        out of the room whatever their keep policy (`member_left` with
+        `away: true`).
+      operationId: endRoom
+      parameters: [{ $ref: "#/components/parameters/RoomID" }]
+      responses:
+        "204": { description: Ended. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/rooms/{roomId}/members/{memberId}:
     delete:
       tags: [rooms]
@@ -2546,8 +2566,8 @@ paths:
         A member whose connection stays closed leaves the room by themselves
         when they have nothing queued. With songs queued they stay as `away`
         (a `member_updated` event) and their songs keep their turns, until
-        the songs have played, their keep policy gives them up, or the host
-        kicks them.
+        the songs have played, their keep policy gives them up, 12 hours have
+        passed, or the host kicks them.
       operationId: kickRoomMember
       parameters:
         - { $ref: "#/components/parameters/RoomID" }

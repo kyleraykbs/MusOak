@@ -360,6 +360,11 @@ func (r *RoomClient) UpdateMember(ctx context.Context, settings MemberSettings) 
 	return &out, nil
 }
 
+// End ends the room for everybody in it. Only its host may.
+func (r *RoomClient) End(ctx context.Context) error {
+	return r.client.do(ctx, http.MethodPost, r.path("/end"), nil, nil)
+}
+
 // Leave removes this member from the room.
 func (r *RoomClient) Leave(ctx context.Context) error {
 	return r.client.do(ctx, http.MethodPost, r.path("/leave"), nil, nil)

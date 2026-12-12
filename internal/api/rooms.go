@@ -218,6 +218,20 @@ func (s *Server) handleRoomLeave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleRoomEnd ends the room for everybody in it, for its host.
+func (s *Server) handleRoomEnd(w http.ResponseWriter, r *http.Request) {
+	member, ok := s.callerMember(r, false)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "member identity required")
+		return
+	}
+	if err := s.rooms.End(r.PathValue("roomId"), member.ID); err != nil {
+		writeRoomError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleRoomKick takes a member out of the room, for the host.
 func (s *Server) handleRoomKick(w http.ResponseWriter, r *http.Request) {
 	s.roomCommand(w, r, func(roomID, memberID string) (*rooms.Snapshot, error) {

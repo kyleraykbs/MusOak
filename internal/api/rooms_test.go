@@ -374,7 +374,7 @@ func TestAGuestCannotActAsAnAccountMember(t *testing.T) {
 	c.decode(rec, &created)
 	roomID := created.Room.ID
 
-	for _, path := range []string{"/pause", "/skip", "/leave", "/join"} {
+	for _, path := range []string{"/pause", "/skip", "/leave", "/end", "/join"} {
 		rec := c.doAs(http.MethodPost, "/api/v1/rooms/"+roomID+path, aliceID.String(), nil)
 		if rec.Code < 400 {
 			t.Errorf("POST %s as alice's id without her token = %d, want refused", path, rec.Code)
@@ -416,5 +416,28 @@ func TestAPasswordRoomShowsOutsidersOnlyThatItIsThere(t *testing.T) {
 	c.decode(c.do(http.MethodGet, "/api/v1/rooms/"+roomID, alice, nil), &inside)
 	if len(inside.Members) != 1 || inside.Host == "" {
 		t.Errorf("a member sees %+v, want the whole room", inside)
+	}
+}
+
+// The host ends a room over HTTP; a member who is not its host is refused.
+func TestTheHostEndsARoomOverHTTP(t *testing.T) {
+	c := newHTTPTestServer(t, nil)
+	alice := c.register("alice", "hunter2hunter2")
+	bob := c.register("bob", "hunter2hunter2")
+	rec := c.do(http.MethodPost, "/api/v1/rooms", alice, map[string]string{"name": "party", "controls": "everyone"})
+	var created roomResponse
+	c.decode(rec, &created)
+	roomID := created.Room.ID
+	if got := c.do(http.MethodPost, "/api/v1/rooms/"+roomID+"/join", bob, nil).Code; got != http.StatusOK {
+		t.Fatalf("bob joining = %d", got)
+	}
+	if got := c.do(http.MethodPost, "/api/v1/rooms/"+roomID+"/end", bob, nil).Code; got != http.StatusForbidden {
+		t.Fatalf("bob ending alice's room = %d, want 403", got)
+	}
+	if got := c.do(http.MethodPost, "/api/v1/rooms/"+roomID+"/end", alice, nil).Code; got != http.StatusNoContent {
+		t.Fatalf("alice ending her room = %d, want 204", got)
+	}
+	if got := c.do(http.MethodGet, "/api/v1/rooms/"+roomID, alice, nil).Code; got != http.StatusNotFound {
+		t.Fatalf("the ended room = %d, want 404", got)
 	}
 }

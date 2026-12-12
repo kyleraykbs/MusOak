@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"sync"
@@ -232,6 +233,9 @@ type room struct {
 	// idleSinceMs is when the room last made progress: a song running to a
 	// listener. A room that has been going nowhere for idleRoomAfter closes.
 	idleSinceMs int64
+	// nobodySinceMs is when the room last had nobody connected in it; zero
+	// while somebody is.
+	nobodySinceMs int64
 	// emptySinceMs is when the room last ran out of songs with its host not
 	// connected; a room that stays that way for hostGoneAfter closes.
 	emptySinceMs int64
@@ -341,6 +345,13 @@ type Manager struct {
 	// hostGoneAfter is how long a room with no songs left waits for its host
 	// to reconnect before it closes. A field for the same reason.
 	hostGoneAfter time.Duration
+	// awayRemoveAfter is how long anybody may be away before they are taken
+	// out of the room, whatever they asked for their songs. A field for the
+	// same reason.
+	awayRemoveAfter time.Duration
+	// nobodyHereAfter is how long a room may have nobody connected in it
+	// before it closes. A field for the same reason.
+	nobodyHereAfter time.Duration
 
 	logger *slog.Logger
 	bus    *Bus
@@ -385,6 +396,18 @@ const awayDropAfter = 3 * time.Minute
 // slept, short enough that an abandoned room does not linger.
 const hostGoneAfter = 5 * time.Minute
 
+// awayRemoveAfter is how long a member may be away before they are taken out
+// of the room, songs and all, whatever their keep policy: half a day is past
+// any tunnel or lock screen, and a member held for ever keeps a room nobody
+// is in from ever ending.
+const awayRemoveAfter = 12 * time.Hour
+
+// nobodyHereAfter is how long a room may go with nobody connected in it before
+// it closes, songs or no songs. A room's clock only runs while somebody is
+// listening, so a room everybody walked away from with songs still queued
+// would otherwise sit there for ever.
+const nobodyHereAfter = 6 * time.Hour
+
 // NewManager returns a room manager. The store is what queue rows read their
 // titles and artwork from, and what votes are kept in.
 func NewManager(cfg *config.Config, st Store, logger *slog.Logger) *Manager {
@@ -404,6 +427,9 @@ func NewManager(cfg *config.Config, st Store, logger *slog.Logger) *Manager {
 		idleAfter:     idleRoomAfter,
 		awayDropAfter: awayDropAfter,
 		hostGoneAfter: hostGoneAfter,
+
+		awayRemoveAfter: awayRemoveAfter,
+		nobodyHereAfter: nobodyHereAfter,
 	}
 }
 
@@ -646,6 +672,40 @@ func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 		}
 	}
 
+	// Somebody away for half a day has gone, whatever they asked to be done
+	// with their songs.
+	for _, memberID := range append([]string(nil), room.order...) {
+		member, ok := room.members[memberID]
+		if !ok || !member.Away || member.awaySinceMs == 0 {
+			continue
+		}
+		if nowMs-member.awaySinceMs < m.awayRemoveAfter.Milliseconds() {
+			continue
+		}
+		m.logger.Info("room: a member away too long taken out", "room", room.id, "member", memberID,
+			"away_for", m.awayRemoveAfter.String())
+		if m.removeLocked(room, memberID, map[string]any{"away": true}) == nil {
+			return // they were the last one, and the room has closed
+		}
+	}
+
+	// A room with nobody connected in it for long enough is over, songs or no
+	// songs: its clock stopped with the last listener, so it would never run
+	// out of them by itself.
+	if !m.anyoneConnectedLocked(room) {
+		if room.nobodySinceMs == 0 {
+			room.nobodySinceMs = nowMs
+		}
+		if nowMs-room.nobodySinceMs >= m.nobodyHereAfter.Milliseconds() {
+			m.logger.Info("room: nobody here for too long; closing", "room", room.id,
+				"name", room.name, "empty_for", m.nobodyHereAfter.String())
+			m.closeRoomLocked(room, "Nobody was in the room for "+hoursText(m.nobodyHereAfter)+".")
+			return
+		}
+	} else {
+		room.nobodySinceMs = 0
+	}
+
 	// A room ends when it has run out of songs and its host is not connected -
 	// for long enough that a tunnel is not an ending - or when the host leaves
 	// (see Leave). Songs still to play keep it going whoever is connected: the
@@ -679,6 +739,33 @@ func (m *Manager) tickRoomLocked(room *room, nowMs int64) {
 		return
 	}
 	room.idleSinceMs = nowMs
+}
+
+// anyoneConnectedLocked reports whether any member who is not away has a
+// connection open.
+func (m *Manager) anyoneConnectedLocked(room *room) bool {
+	for id, member := range room.members {
+		if !member.Away && m.connections[id] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hoursText says a duration in whole hours, or minutes under one.
+func hoursText(d time.Duration) string {
+	if d < time.Hour {
+		minutes := int(d / time.Minute)
+		if minutes == 1 {
+			return "a minute"
+		}
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+	hours := int(d / time.Hour)
+	if hours == 1 {
+		return "an hour"
+	}
+	return fmt.Sprintf("%d hours", hours)
 }
 
 // hostConnectedLocked reports whether the room's host has a connection open.
@@ -1162,6 +1249,29 @@ func (m *Manager) Leave(roomID, memberID string) (*Snapshot, error) {
 		return m.snapshotLocked(room), nil
 	}
 	return m.leaveLocked(room, memberID), nil
+}
+
+// End ends the room for everybody in it. It is the host's to do, and the
+// owner's: somebody standing in while the owner is away leads the room but it
+// is not theirs to end, unless it has no owner at all.
+func (m *Manager) End(roomID, memberID string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	room, err := m.roomLocked(roomID)
+	if err != nil {
+		return err
+	}
+	member, ok := room.members[memberID]
+	if !ok {
+		return ErrMemberNotFound
+	}
+	owner := room.owner != "" && ownerIdentity(*member) == room.owner
+	if !owner && (memberID != room.host || m.ownerAwayLocked(room, memberID)) {
+		return ErrForbidden
+	}
+	m.logger.Info("room: ended by its host", "room", room.id, "by", memberID)
+	m.closeRoomLocked(room, "The host ended the room.")
+	return nil
 }
 
 // ownerAwayLocked reports whether the room's owner is a member other than

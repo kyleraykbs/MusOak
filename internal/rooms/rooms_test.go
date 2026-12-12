@@ -1995,3 +1995,117 @@ func TestChangingTheModeMovesThePeopleAlreadyInTheRoom(t *testing.T) {
 		t.Fatalf("a member changing the mode: %v", err)
 	}
 }
+
+// Somebody away for half a day has gone, whatever they asked for their songs:
+// held places included.
+func TestSomebodyAwayForHalfADayIsTakenOut(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "lounge", Mode: ModeSpeaker}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mum := guest("mum")
+	mum.Keep = KeepAlways
+	if _, err := f.m.Join(room.ID, mum, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	f.enqueue(room.ID, "mum", f.track("later", 100_000).ID)
+	f.m.Pause(room.ID, "kyle") //nolint:errcheck // nothing may be on yet
+	f.dropOut(room.ID, "mum")
+
+	f.advance(11*time.Hour + 59*time.Minute)
+	if mum := memberOf(f.get(room.ID), "mum"); mum == nil || !mum.Away {
+		t.Fatalf("mum before twelve hours = %+v, want her kept, away", mum)
+	}
+	f.advance(2 * time.Minute)
+	snap := f.get(room.ID)
+	if memberOf(snap, "mum") != nil || len(snap.Queues["mum"]) != 0 {
+		t.Fatalf("mum after twelve hours away is still in the room: %+v", snap.Members)
+	}
+}
+
+// A room nobody is connected to closes after six hours, songs or no songs: its
+// clock stopped with the last listener, so it would never run out of them.
+func TestARoomNobodyIsInClosesAfterSixHours(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "Squiddy Squad"}, guest("bot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.attach("bot")
+	f.enqueue(room.ID, "bot", f.track("one", 200_000).ID, f.track("two", 200_000).ID)
+	f.advance(time.Second)
+	f.dropOut(room.ID, "bot")
+
+	f.advance(5*time.Hour + 59*time.Minute)
+	if _, err := f.m.Get(room.ID); err != nil {
+		t.Fatalf("the room closed before six hours: %v", err)
+	}
+	f.advance(2 * time.Minute)
+	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("the room after six hours with nobody in it: %v, want it closed", err)
+	}
+}
+
+// Somebody coming back puts the six hours back.
+func TestARoomSomebodyCameBackToStaysOpen(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "lounge"}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	// A song longer than the test, so the room never runs out of them.
+	f.enqueue(room.ID, "kyle", f.track("one", 86_400_000).ID)
+	f.advance(time.Second)
+	f.dropOut(room.ID, "kyle")
+	f.advance(5 * time.Hour)
+	f.attach("kyle")
+	f.advance(time.Second)
+	f.dropOut(room.ID, "kyle")
+	f.advance(5 * time.Hour)
+	if _, err := f.m.Get(room.ID); err != nil {
+		t.Fatalf("a room somebody came back to closed on the first absence's clock: %v", err)
+	}
+}
+
+// The host may end the room for everybody; nobody else may, and a stand-in
+// leading while the owner is away may not either.
+func TestTheHostCanEndTheRoom(t *testing.T) {
+	f := newFixture(t, nil)
+	room, err := f.m.CreateRoom(CreateOptions{Name: "lounge"}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"mum", "sam"} {
+		if _, err := f.m.Join(room.ID, guest(id), "", ""); err != nil {
+			t.Fatal(err)
+		}
+		f.attach(id)
+	}
+	f.attach("kyle")
+	if err := f.m.End(room.ID, "mum"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a member ending the room = %v, want forbidden", err)
+	}
+	f.dropOut(room.ID, "kyle")
+	if snap := f.get(room.ID); snap.Host == "kyle" {
+		t.Fatalf("the host is still kyle while he is away")
+	}
+	standIn := f.get(room.ID).Host
+	if err := f.m.End(room.ID, standIn); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a stand-in ending the owner's room = %v, want forbidden", err)
+	}
+	events, cancel := f.m.SubscribeRoom(room.ID)
+	defer cancel()
+	// The owner may, from wherever they are.
+	if err := f.m.End(room.ID, "kyle"); err != nil {
+		t.Fatalf("the owner ending the room: %v", err)
+	}
+	if _, err := f.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("the room after its host ended it: %v", err)
+	}
+	if ev := waitEvent(t, events, EventRoomClosed); ev.Data == nil {
+		t.Fatal("the room_closed event carries no reason")
+	}
+}
