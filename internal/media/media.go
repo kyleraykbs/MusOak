@@ -176,6 +176,10 @@ const downloadTimeout = 10 * time.Minute
 
 // Manager downloads, stores and serves renditions.
 type Manager struct {
+	// onLength is told a song's file length whenever one is stored or cut
+	// (see SetLengthListener).
+	onLength func(trackID uuid.UUID, durationMs int64)
+
 	dir        string
 	quotaBytes int64
 	db         Store
@@ -538,6 +542,7 @@ func (m *Manager) fetch(ctx context.Context, variantID uuid.UUID, primary bool) 
 		return "", err
 	}
 
+	m.toldLength(variant.TrackID, file.DurationMs)
 	// The canonical track inherits a duration the first time we learn it.
 	if track, err := m.db.Track(ctx, variant.TrackID); err == nil && track.DurationMs == 0 {
 		if err := m.db.SetTrackDuration(ctx, variant.TrackID, file.DurationMs); err != nil {
@@ -610,9 +615,24 @@ func (m *Manager) TrimSilence(ctx context.Context, variantID uuid.UUID) (bool, e
 	if err := m.db.UpsertMediaFile(ctx, file); err != nil {
 		return false, err
 	}
+	if variant, err := m.db.Variant(ctx, variantID); err == nil {
+		m.toldLength(variant.TrackID, file.DurationMs)
+	}
 	m.logger.Info("media: cut the silence off the ends",
 		"variant", variantID, "was_ms", before, "now_ms", file.DurationMs, "cut_start_ms", start.Milliseconds())
 	return true, nil
+}
+
+// SetLengthListener names who is told a song's file length each time a file
+// is stored or cut: the rooms, whose clocks run to it. Set it before serving.
+func (m *Manager) SetLengthListener(listen func(trackID uuid.UUID, durationMs int64)) {
+	m.onLength = listen
+}
+
+func (m *Manager) toldLength(trackID uuid.UUID, durationMs int64) {
+	if m.onLength != nil && durationMs > 0 {
+		m.onLength(trackID, durationMs)
+	}
 }
 
 // TrimAll walks every rendition on disk and takes the silence off the ones that

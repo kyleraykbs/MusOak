@@ -225,6 +225,9 @@ type MediaRepo interface {
 	SetMediaLoudness(ctx context.Context, variantID uuid.UUID, lufs float64) error
 	MediaWithoutLoudness(ctx context.Context, limit int) ([]MediaFile, error)
 	MediaFile(ctx context.Context, variantID uuid.UUID) (*MediaFile, error)
+	// TrackFileDurationMs is the length of the file the track last played
+	// from; ErrNotFound when none is stored.
+	TrackFileDurationMs(ctx context.Context, trackID uuid.UUID) (int64, error)
 	MediaFileBySHA256(ctx context.Context, sha256 string) (*MediaFile, error)
 	DeleteMediaFile(ctx context.Context, variantID uuid.UUID) error
 	MediaFiles(ctx context.Context) ([]MediaFile, error)

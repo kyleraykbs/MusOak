@@ -2191,3 +2191,33 @@ func TestRoomsSavedLongAgoAreNotBroughtBack(t *testing.T) {
 		t.Fatalf("a room saved seven hours ago came back: %v", err)
 	}
 }
+
+// A room's clock runs to the length of the file everybody plays, not the
+// provider's figure for the recording: once the file is stored, the song on and
+// every row holding it take the file's length.
+func TestTheRoomRunsToTheFilesOwnLength(t *testing.T) {
+	f := newFixture(t, nil)
+	room := f.create("lounge", ControlsEveryone, "", guest("kyle"))
+	f.attach("kyle")
+	on, again := f.track("on", 292_000), f.track("other", 100_000)
+	f.enqueue(room.ID, "kyle", on.ID, again.ID, on.ID)
+	f.advance(time.Second)
+	f.m.FileLength(on.ID, 289_500)
+	snap := f.get(room.ID)
+	if snap.Current == nil || snap.Current.DurationMs != 289_500 {
+		t.Fatalf("the song on runs to %+v, want the file's 289500ms", snap.Current)
+	}
+	for _, item := range snap.MasterQueue {
+		if item.TrackID == on.ID && item.DurationMs != 289_500 {
+			t.Fatalf("a waiting row of the same song is still %dms", item.DurationMs)
+		}
+		if item.TrackID == again.ID && item.DurationMs != 100_000 {
+			t.Fatalf("another song's row changed to %dms", item.DurationMs)
+		}
+	}
+	// It ends there, not three seconds later.
+	f.play(289*time.Second + 500*time.Millisecond)
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != again.ID {
+		t.Fatalf("at the file's end the room is on %+v, want the next song", snap.Current)
+	}
+}

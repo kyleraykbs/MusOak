@@ -130,6 +130,9 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	s.auth = auth.New(cfg, db, logger)
 	s.ranking = ranking.New(db, cfg.DefaultProviderOrder, logger)
 	s.rooms = rooms.NewManager(cfg, db, logger)
+	// A room's clock runs to the length of the file its listeners play, which
+	// is only known once the file is stored.
+	s.media.SetLengthListener(s.rooms.FileLength)
 	// Rooms outlive a restart: they are read back here and written there as
 	// they change, so a deploy is not everybody's room and queue gone.
 	if err := s.rooms.PersistTo(filepath.Join(cfg.StorageDir, "rooms.json")); err != nil {

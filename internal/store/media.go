@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -342,4 +343,22 @@ func millisTime(value int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMilli(value).UTC()
+}
+
+// TrackFileDurationMs is the length of the file a track most recently played
+// from: what a room's clock should run to, since the file is what is heard.
+// The provider's figure for the recording is often a few seconds off it - a
+// video's intro, silence the store cut - and a room ending at the wrong time
+// either cuts the song or leaves its listeners waiting. ErrNotFound when none
+// of the track's renditions is stored.
+func (d *DB) TrackFileDurationMs(ctx context.Context, trackID uuid.UUID) (int64, error) {
+	var ms int64
+	err := d.db.QueryRowContext(ctx, `
+		SELECT m.duration_ms FROM media_files m JOIN variants v ON v.id = m.variant_id
+		WHERE v.track_id = ? AND m.duration_ms > 0
+		ORDER BY m.accessed_at DESC, m.downloaded_at DESC LIMIT 1`, trackID.String()).Scan(&ms)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return ms, err
 }

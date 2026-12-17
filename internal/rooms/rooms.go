@@ -295,6 +295,9 @@ type SkipRules struct {
 type Store interface {
 	store.TrackRepo
 	store.VoteRepo
+	// TrackFileDurationMs is how long the file a song plays from really is,
+	// which is what the room's clock runs to (see FileLength).
+	TrackFileDurationMs(ctx context.Context, trackID uuid.UUID) (int64, error)
 }
 
 // leaveTimer is a pending leave and the generation it was scheduled in. A
@@ -1417,6 +1420,9 @@ type queueSource struct {
 	artwork     string
 	artistIDs   []string
 	artistNames []string
+	// durationMs is how long the song is heard for: its stored file's length
+	// when there is one, the recording's otherwise.
+	durationMs int64
 }
 
 // loadQueueTracks reads what each of trackIDs contributes to a queue row. It
@@ -1428,7 +1434,11 @@ func (m *Manager) loadQueueTracks(ctx context.Context, trackIDs []uuid.UUID) ([]
 		if err != nil {
 			return nil, err
 		}
-		src := queueSource{track: track, artwork: track.ArtworkURL}
+		src := queueSource{track: track, artwork: track.ArtworkURL, durationMs: track.DurationMs}
+		// The file, when it is here already, is what will be heard.
+		if ms, err := m.store.TrackFileDurationMs(ctx, track.ID); err == nil && ms > 0 {
+			src.durationMs = ms
+		}
 		if src.artwork == "" {
 			if url, err := m.store.TrackArtwork(ctx, track.ID); err == nil {
 				src.artwork = url
@@ -1457,11 +1467,54 @@ func (m *Manager) queueItemLocked(memberID string, src queueSource) QueueItem {
 		Title:      src.track.Title,
 		AddedBy:    memberID,
 		AddedAtMs:  m.nowMsLocked(),
-		DurationMs: src.track.DurationMs,
+		DurationMs: src.durationMs,
 		ArtworkURL: src.artwork,
 		ArtistIDs:  src.artistIDs,
 		Artists:    src.artistNames,
 		Unverified: src.track.Unverified(),
+	}
+}
+
+// FileLength is the media store telling the rooms how long a song's file is,
+// once it has been stored or cut. A room's clock runs to the length it was
+// told, and the provider's figure for a recording is often a few seconds off
+// the file everybody plays: shorter, and a listener whose file ran out moved
+// on by itself, then was dragged back to the start when the room caught up;
+// longer, and the room cut the song. Every row holding the song takes the
+// file's length, and the song on takes it too and says so.
+func (m *Manager) FileLength(trackID uuid.UUID, durationMs int64) {
+	if durationMs <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.unlock()
+	for _, id := range m.roomOrder {
+		room, ok := m.rooms[id]
+		if !ok || room.closed {
+			continue
+		}
+		for memberID, items := range room.queues {
+			changed := false
+			for i := range items {
+				if items[i].TrackID == trackID && items[i].DurationMs != durationMs {
+					items[i].DurationMs = durationMs
+					changed = true
+				}
+			}
+			if changed {
+				m.markQueueDirtyLocked(room, memberID)
+			}
+		}
+		for i := range room.master {
+			if room.master[i].TrackID == trackID {
+				room.master[i].DurationMs = durationMs
+			}
+		}
+		if current := room.current; current != nil && current.item.TrackID == trackID && current.durationMs != durationMs {
+			current.durationMs = durationMs
+			current.item.DurationMs = durationMs
+			m.publishLocked(room, EventPlayback, m.playbackDataLocked(room))
+		}
 	}
 }
 
