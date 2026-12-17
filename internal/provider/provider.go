@@ -32,6 +32,10 @@ type Caps struct {
 	// a service that only suggests songs (Last.fm, Deezer's radio) has no
 	// rendition of anything, and is not asked for one.
 	RadioFromMetadata bool
+	// RadioFromArtist reports that the station is grown from the seed's
+	// artist, not the song (Deezer's artist radio): its suggestions are
+	// ranked against the seed and only the closest kept.
+	RadioFromArtist bool
 	// Playlists reports that the provider can search its playlists and list
 	// their tracks. A playlist belongs to one provider: two services offering
 	// the same name are different lists, so they are never merged.

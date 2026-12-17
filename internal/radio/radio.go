@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"sort"
 	"sync"
 
 	"github.com/google/uuid"
@@ -50,7 +51,20 @@ type Service struct {
 	logger    *slog.Logger
 	// intn picks at random; a field so a test can pick the same way twice.
 	intn func(n int) int
+	// ranker scores a station built from the seed's artist against the seed
+	// (see SetRanker); nil keeps such a station in its source's own order.
+	ranker Ranker
 }
+
+// Ranker scores candidates against a seed: 0 (nothing alike) to 1, and -1
+// for one it cannot place.
+type Ranker interface {
+	Rank(ctx context.Context, seed provider.Track, candidates []provider.Track) ([]float64, error)
+}
+
+// SetRanker names what ranks a station built from the seed's artist. Set it
+// before serving.
+func (s *Service) SetRanker(r Ranker) { s.ranker = r }
 
 // New returns a radio service.
 func New(db Store, providers *provider.Registry, matcher *match.Matcher, logger *slog.Logger) *Service {
@@ -71,6 +85,10 @@ type Result struct {
 	// Notes is what providers said about how they built their part of the
 	// station (a song radio that fell back to the artist).
 	Notes []ProviderNote
+	// ArtistBased names the providers whose part was built from the seed's
+	// artist rather than the song: ranked against the seed, half as many
+	// kept, and given fewer turns where stations are mixed.
+	ArtistBased []string
 }
 
 // ProviderNote is one provider's word on its part of a station.
@@ -159,6 +177,7 @@ func (s *Service) Generate(ctx context.Context, seedTrackID uuid.UUID, providers
 	}
 
 	results := s.radioPerProvider(ctx, asking, seeds, length)
+	s.keepTheClosest(ctx, results, described, length, result)
 	for _, providerResult := range results {
 		if providerResult.Err != nil {
 			result.Errors = append(result.Errors, ProviderError{
@@ -188,14 +207,20 @@ func (s *Service) radioPerProvider(ctx context.Context, names []string, seeds ma
 	out := make([]provider.Result, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
+		// A station from the artist is asked for twice as many, for the
+		// closest half to be kept.
+		limit := length
+		if p, ok := s.providers.Get(name); ok && p.Capabilities().RadioFromArtist {
+			limit = min(2*length, MaxLength)
+		}
 		wg.Add(1)
-		go func(i int, name string) {
+		go func(i int, name string, limit int) {
 			defer wg.Done()
-			results := s.providers.Radio(ctx, []string{name}, seeds[name], length)
+			results := s.providers.Radio(ctx, []string{name}, seeds[name], limit)
 			if len(results) > 0 {
 				out[i] = results[0]
 			}
-		}(i, name)
+		}(i, name, limit)
 	}
 	wg.Wait()
 	return out
@@ -259,6 +284,50 @@ func (s *Service) assemble(ctx context.Context, results []provider.Result, seedT
 		tracks[i], tracks[j] = tracks[j], tracks[i]
 	}
 	return tracks, nil
+}
+
+// keepTheClosest trims each part of a station that was built from the seed's
+// artist - a provider that always does (Deezer), or one that fell back to it
+// (ListenBrainz not knowing the song) - to the half most like the seed: ranked
+// by the ranker when there is one, best first, songs it cannot place after
+// the ones it can, in the source's own order. Those providers are named in
+// the result, for a mix to give them fewer turns.
+func (s *Service) keepTheClosest(ctx context.Context, results []provider.Result, seed provider.Track, length int, result *Result) {
+	keep := (length + 1) / 2
+	for i := range results {
+		r := &results[i]
+		if r.Err != nil || len(r.Tracks) == 0 {
+			continue
+		}
+		fromArtist := r.Note != nil && r.Note.Kind == "artist"
+		if p, ok := s.providers.Get(r.Provider); ok && p.Capabilities().RadioFromArtist {
+			fromArtist = true
+		}
+		if !fromArtist {
+			continue
+		}
+		result.ArtistBased = append(result.ArtistBased, r.Provider)
+		if s.ranker != nil && len(seed.Artists) > 0 {
+			scores, err := s.ranker.Rank(ctx, seed, r.Tracks)
+			if err != nil {
+				s.logger.Warn("radio: ranking a station from the artist", "provider", r.Provider, "error", err)
+			} else if len(scores) == len(r.Tracks) {
+				order := make([]int, len(r.Tracks))
+				for j := range order {
+					order[j] = j
+				}
+				sort.SliceStable(order, func(a, b int) bool { return scores[order[a]] > scores[order[b]] })
+				ranked := make([]provider.Track, len(order))
+				for j, at := range order {
+					ranked[j] = r.Tracks[at]
+				}
+				r.Tracks = ranked
+			}
+		}
+		if len(r.Tracks) > keep {
+			r.Tracks = r.Tracks[:keep]
+		}
+	}
 }
 
 // describe is the seed as a provider that only suggests songs is told about

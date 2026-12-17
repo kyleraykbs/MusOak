@@ -1,5 +1,22 @@
 # Decisions
 
+## 2026-12-17 A station from the artist keeps only the songs most like the seed
+- Decision: a radio part built from the seed's artist rather than the song -
+  Deezer always (`Caps.RadioFromArtist`), ListenBrainz when it falls back - is
+  asked for twice the songs, scored against the seed by MusicBrainz tags
+  (`listenbrainz.Ranker`: the labs' batch acr-lookup and bulk-tag-lookup,
+  tags weighted by count and by recording 1 / release group 0.6 / artist
+  0.35, cosine), and cut to the closest half; songs it cannot place follow in
+  the source's order. A seed with no tags is profiled by its artist's songs
+  among the candidates. The answer names those parts (`artistBased`), and the
+  web gives them every other turn in the mix.
+- Why: Kyle asked for fallback stations to be mixed in less and filtered by
+  similarity to the seed, Deezer included. Audio-feature services are gone
+  (Spotify's closed to new apps, AcousticBrainz frozen in 2022); tags are free
+  and already there. Live: 29 of 30 Deezer picks for "Karma Police" scored, 14
+  of 30 for "Fantastic" (newer songs are often untagged).
+- Reversible: yes
+
 ## 2026-12-17 Deezer and ListenBrainz as radio sources; stations are shuffled
 - Decision: two providers that only build radios (`Caps.RadioFromMetadata`):
   they are told the seed's title, artists and ISRC (`radio.describe`) instead

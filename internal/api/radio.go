@@ -30,9 +30,12 @@ type radioResponse struct {
 	ProviderErrors []providerProblem `json:"providerErrors,omitempty"`
 	// ProviderNotes is what a source said about its part of the station:
 	// kind "artist" is a song radio that fell back to the seed's artist.
-	ProviderNotes []providerNote    `json:"providerNotes,omitempty"`
-	Tracks        []trackResponse   `json:"tracks"`
-	Playlist      *playlistResponse `json:"playlist,omitempty"`
+	ProviderNotes []providerNote `json:"providerNotes,omitempty"`
+	// ArtistBased names the sources whose part was built from the seed's
+	// artist rather than the song: a mix gives them fewer turns.
+	ArtistBased []string          `json:"artistBased,omitempty"`
+	Tracks      []trackResponse   `json:"tracks"`
+	Playlist    *playlistResponse `json:"playlist,omitempty"`
 }
 
 // handleRadio starts a station from a seed track, optionally saving it as a
@@ -123,6 +126,7 @@ func (s *Server) handleRadio(w http.ResponseWriter, r *http.Request) {
 	}
 	refs := append([]*trackResponse{&response.Seed}, trackRefs(response.Tracks)...)
 	s.withPlays(r.Context(), s.currentUser(r), refs)
+	response.ArtistBased = result.ArtistBased
 	for _, note := range result.Notes {
 		response.ProviderNotes = append(response.ProviderNotes, providerNote{
 			Provider: note.Provider, Kind: note.Kind, Message: note.Message,

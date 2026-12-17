@@ -144,6 +144,12 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	// every room once a second until the server closes.
 	s.rooms.Start()
 	s.radio = radio.New(db, s.providers, s.matcher, logger)
+	// A station from the seed's artist (Deezer's, ListenBrainz's fallback) is
+	// cut to the songs whose tags are most like the seed's, from the
+	// ListenBrainz labs - only when a radio source that needs it is on.
+	if cfg.Providers.Deezer.Enabled || cfg.Providers.ListenBrainz.Enabled {
+		s.radio.SetRanker(listenbrainz.NewRanker(logger))
+	}
 	s.library = library.New(db, s.providers, s.matcher, logger)
 	s.lyrics = lyrics.New(db, lyrics.NewLRCLIB(), logger)
 

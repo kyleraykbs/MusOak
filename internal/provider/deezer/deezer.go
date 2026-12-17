@@ -57,7 +57,7 @@ func (p *Provider) Name() string { return Name }
 
 // Capabilities implements provider.Provider: a radio, from the seed's metadata.
 func (p *Provider) Capabilities() provider.Caps {
-	return provider.Caps{Radio: true, RadioFromMetadata: true}
+	return provider.Caps{Radio: true, RadioFromMetadata: true, RadioFromArtist: true}
 }
 
 // Search implements provider.Provider; Deezer is not searched here.

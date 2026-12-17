@@ -392,3 +392,48 @@ func TestASuggestionOnlyProviderIsToldWhatTheSeedIs(t *testing.T) {
 		t.Fatalf("tracks = %v", titles(result.Tracks))
 	}
 }
+
+type fakeRanker struct{ scores map[string]float64 }
+
+func (f fakeRanker) Rank(_ context.Context, _ provider.Track, candidates []provider.Track) ([]float64, error) {
+	out := make([]float64, len(candidates))
+	for i, c := range candidates {
+		if score, ok := f.scores[c.Title]; ok {
+			out[i] = score
+		} else {
+			out[i] = -1
+		}
+	}
+	return out, nil
+}
+
+// A station from the seed's artist is asked for twice as many songs, ranked
+// against the seed, and only the closest half kept; it is named as such.
+func TestAStationFromTheArtistKeepsTheClosestHalf(t *testing.T) {
+	ytmusic := &fakeRadio{
+		name: "ytmusic", caps: provider.Caps{Search: true, Radio: true},
+		tracks: []provider.Track{hit("yt-1", "YT One"), hit("yt-2", "YT Two")},
+	}
+	artist := &fakeRadio{
+		name: "deezer", caps: provider.Caps{Radio: true, RadioFromMetadata: true, RadioFromArtist: true},
+		tracks: []provider.Track{hit("d-1", "Far"), hit("d-2", "Close"), hit("d-3", "Closest"), hit("d-4", "Unknown")},
+	}
+	f := newFixture(t, ytmusic, artist)
+	f.service.SetRanker(fakeRanker{scores: map[string]float64{"Far": 0.1, "Close": 0.6, "Closest": 0.9}})
+	seed := f.seedTrack(t, "Seed", "ytmusic")
+
+	result, err := f.service.Generate(context.Background(), seed.ID, []string{"ytmusic", "deezer"}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, track := range result.Tracks {
+		got[track.Title] = true
+	}
+	if !got["Closest"] || !got["Close"] || got["Far"] || got["Unknown"] {
+		t.Fatalf("station = %v, want the artist part cut to its two closest", titles(result.Tracks))
+	}
+	if len(result.ArtistBased) != 1 || result.ArtistBased[0] != "deezer" {
+		t.Fatalf("artist based = %v", result.ArtistBased)
+	}
+}
