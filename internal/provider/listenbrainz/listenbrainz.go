@@ -39,9 +39,6 @@ const (
 	// similarAlgorithm is the session-based artist similarity ListenBrainz's
 	// own pages and LB Radio use.
 	similarAlgorithm = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
-	// similarRecordingsAlgorithm is the recording similarity over the longest
-	// history the labs offer (25 years of sessions); it answers up to 50.
-	similarRecordingsAlgorithm = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30"
 	// neighbours is how many similar artists a station draws from, besides
 	// the seed's own.
 	neighbours = 8
@@ -54,6 +51,17 @@ const (
 	// find a seed: it has been seen to hold a connection for 40s and drop it.
 	apiLookupTimeout = 8 * time.Second
 )
+
+// similarRecordingsAlgorithms are the labs' recording similarities, asked in
+// turn until a station is full: the last 180 days of sessions first (a song
+// from last year has no history in the long windows - "Fantastic" by King
+// Princess had none in 9000 days and 70 songs in 180), then the longer ones.
+var similarRecordingsAlgorithms = []string{
+	"session_based_days_180_session_300_contribution_5_threshold_15_limit_50_skip_30",
+	"session_based_days_7500_session_300_contribution_5_threshold_15_limit_50_skip_30",
+	"session_based_listens_session_300_contribution_5_threshold_15_limit_50_skip_30",
+	"session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30",
+}
 
 // Provider is the ListenBrainz radio source.
 type Provider struct {
@@ -141,22 +149,31 @@ func (p *Provider) RadioWithNote(ctx context.Context, seed provider.Track, limit
 	}
 
 	var out []provider.Track
-	seen := map[string]bool{seedRecording: true}
-	// The song radio: what people play alongside this very recording.
+	seen := map[string]bool{seedRecording: true, songKey(artist, seed.Title): true}
+	// The song radio: what people play alongside this very recording, from
+	// the most recent listening first. The same song under two recordings
+	// (a single and its album) counts once.
 	if seedRecording != "" {
-		similar, err := p.similarRecordings(ctx, seedRecording)
-		if err != nil {
-			p.logger.Warn("listenbrainz: similar recordings", "recording", seedRecording, "error", err)
-		}
-		for _, rec := range similar {
-			if len(out) >= limit {
+		for _, algorithm := range similarRecordingsAlgorithms {
+			if len(out) >= limit || ctx.Err() != nil {
 				break
 			}
-			if rec.RecordingMBID == "" || rec.RecordingName == "" || seen[rec.RecordingMBID] {
+			similar, err := p.similarRecordings(ctx, seedRecording, algorithm)
+			if err != nil {
+				p.logger.Warn("listenbrainz: similar recordings", "recording", seedRecording, "error", err)
 				continue
 			}
-			seen[rec.RecordingMBID] = true
-			out = append(out, toTrack(rec))
+			for _, rec := range similar {
+				if len(out) >= limit {
+					break
+				}
+				key := songKey(rec.ArtistName, rec.RecordingName)
+				if rec.RecordingMBID == "" || rec.RecordingName == "" || seen[rec.RecordingMBID] || seen[key] {
+					continue
+				}
+				seen[rec.RecordingMBID], seen[key] = true, true
+				out = append(out, toTrack(rec))
+			}
 		}
 		if len(out) >= limit/2 {
 			return out, nil, nil
@@ -224,8 +241,11 @@ func (p *Provider) RadioWithNote(ctx context.Context, seed provider.Track, limit
 // found through one of that artist's songs. The API lookup is the last try,
 // on a short leash.
 func (p *Provider) lookup(ctx context.Context, artist, title string) (artistMBID, recordingMBID string, err error) {
-	if title != "" {
-		if a, r, ok := p.acrLookup(ctx, artist, title); ok {
+	// The title as the provider gave it, then without its extras: "Fantastic
+	// (from the series Arcane League of Legends)" is "Fantastic" to
+	// MusicBrainz.
+	for _, try := range titleForms(title) {
+		if a, r, ok := p.acrLookup(ctx, artist, try); ok {
 			return a, r, nil
 		}
 	}
@@ -241,7 +261,7 @@ func (p *Provider) lookup(ctx context.Context, artist, title string) (artistMBID
 				continue
 			}
 			if a, r, ok := p.acrLookup(ctx, hit.ArtistCreditName, hit.RecordingName); ok {
-				if strings.EqualFold(strings.TrimSpace(hit.RecordingName), strings.TrimSpace(title)) {
+				if sameTitle(hit.RecordingName, title) {
 					return a, r, nil
 				}
 				return a, "", nil
@@ -266,6 +286,57 @@ func (p *Provider) lookup(ctx context.Context, artist, title string) (artistMBID
 		return "", "", fmt.Errorf("listenbrainz radio: %q by %q is not known to ListenBrainz", title, artist)
 	}
 	return found.ArtistMBIDs[0], found.RecordingMBID, nil
+}
+
+// titleForms is the title to look a song up by: as given, then without the
+// extras providers hang on it - "(feat. ...)", "(from ...)", "[Official
+// Video]", " - Remastered 2011".
+func titleForms(title string) []string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil
+	}
+	forms := []string{title}
+	if plain := plainTitle(title); plain != "" && !strings.EqualFold(plain, title) {
+		forms = append(forms, plain)
+	}
+	return forms
+}
+
+// plainTitle is a title without anything in brackets and without a " - "
+// suffix.
+func plainTitle(title string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range title {
+		switch r {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				b.WriteRune(r)
+			}
+		}
+	}
+	plain := b.String()
+	if i := strings.Index(plain, " - "); i > 0 {
+		plain = plain[:i]
+	}
+	return strings.Join(strings.Fields(plain), " ")
+}
+
+// sameTitle reports whether two titles name the same song, extras aside.
+func sameTitle(a, b string) bool {
+	return strings.EqualFold(plainTitle(a), plainTitle(b))
+}
+
+// songKey is how one song is known across recordings of it.
+func songKey(artist, title string) string {
+	return strings.ToLower(strings.TrimSpace(artist)) + "\x1f" + strings.ToLower(plainTitle(title))
 }
 
 // acrLookup is the labs' exact artist-credit and recording lookup.
@@ -311,8 +382,8 @@ func (p *Provider) similar(ctx context.Context, artistMBID string) ([]string, er
 // similarRecordings is the recordings most played alongside this one, most
 // similar first. The labs answer names the artist credit where the
 // popularity API names the artist; both are the line a person reads.
-func (p *Provider) similarRecordings(ctx context.Context, recordingMBID string) ([]popularRecording, error) {
-	query := url.Values{"recording_mbids": {recordingMBID}, "algorithm": {similarRecordingsAlgorithm}}
+func (p *Provider) similarRecordings(ctx context.Context, recordingMBID, algorithm string) ([]popularRecording, error) {
+	query := url.Values{"recording_mbids": {recordingMBID}, "algorithm": {algorithm}}
 	var rows []struct {
 		popularRecording
 		ArtistCreditName string `json:"artist_credit_name"`

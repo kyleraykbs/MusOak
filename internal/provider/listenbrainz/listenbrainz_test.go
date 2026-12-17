@@ -41,8 +41,11 @@ func TestARadioIsTheRecordingsPlayedAlongsideTheSeed(t *testing.T) {
 	labs := fakeLabs(t, func(r *http.Request) (string, bool) {
 		switch r.URL.Path {
 		case "/acr-lookup/json":
-			if r.URL.Query().Get("artist_credit_name") != "Band" || r.URL.Query().Get("recording_name") != "Seed" {
+			if r.URL.Query().Get("artist_credit_name") != "Band" {
 				return "", false
+			}
+			if r.URL.Query().Get("recording_name") != "Seed" {
+				return `[]`, true // the title with its extras is not found
 			}
 			return `[{"artist_mbids": ["a-band"], "recording_mbid": "r-seed"}]`, true
 		case "/similar-recordings/json":
@@ -58,7 +61,8 @@ func TestARadioIsTheRecordingsPlayedAlongsideTheSeed(t *testing.T) {
 		return "", false
 	})
 
-	tracks, err := NewAt(api.URL, labs.URL, "", nil).Radio(context.Background(), provider.Track{Title: "Seed", Artists: []string{"Band"}}, 4)
+	tracks, err := NewAt(api.URL, labs.URL, "", nil).Radio(context.Background(),
+		provider.Track{Title: "Seed (from the series Something)", Artists: []string{"Band"}}, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,5 +167,19 @@ func TestAnArtistMixSaysSo(t *testing.T) {
 	}
 	if note == nil || note.Kind != "artist" || !strings.Contains(note.Message, "mud") {
 		t.Fatalf("note = %+v", note)
+	}
+}
+
+func TestTitlesLoseTheirExtras(t *testing.T) {
+	for given, want := range map[string]string{
+		"Fantastic (from the series Arcane League of Legends)": "Fantastic",
+		"Song [Official Video]":                                "Song",
+		"Song - Remastered 2011":                               "Song",
+		"Song (feat. Someone) [Live]":                          "Song",
+		"Plain":                                                "Plain",
+	} {
+		if got := plainTitle(given); got != want {
+			t.Errorf("plainTitle(%q) = %q, want %q", given, got, want)
+		}
 	}
 }
