@@ -723,6 +723,47 @@ paths:
                         lastPlayedAtMs: { type: integer, format: int64 }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/v1/me/prefs:
+    get:
+      tags: [account]
+      summary: The account's own preferences
+      description: |
+        Small settings an account keeps so every device it signs in on starts
+        from them - how a radio mixes its sources, for one (key `radio`). Each
+        is a JSON value under a key; the server does not read them.
+      operationId: getPrefs
+      responses:
+        "200":
+          description: Every preference, by key.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prefs]
+                properties:
+                  prefs: { type: object, additionalProperties: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/me/prefs/{key}:
+    put:
+      tags: [account]
+      summary: Keep one preference
+      operationId: putPref
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,39}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { description: "Any JSON value, at most 16 KiB." }
+      responses:
+        "204": { description: Kept. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/me/playback:
     get:
       tags: [auth]

@@ -587,6 +587,7 @@ var migrations = []migration{
 	{version: 32, name: "match check users", apply: addMatchCheckUsers},
 	{version: 33, name: "favourite choices", apply: addFavouriteChoices},
 	{version: 34, name: "gate passes", apply: addGatePasses},
+	{version: 35, name: "account preferences", apply: addPrefs},
 }
 
 // addFavouriteChoices separates a rating from being a favourite: a rated song

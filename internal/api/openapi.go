@@ -74,6 +74,8 @@ func (s *Server) routeTable() []route {
 		{"DELETE /api/v1/me/favorites/{trackId}", s.handleFavoriteRemove},
 		{"GET /api/v1/me/providers/ranking", s.handleRankingGet},
 		{"GET /api/v1/me/playback", s.handlePlaybackState},
+		{"GET /api/v1/me/prefs", s.handlePrefsGet},
+		{"PUT /api/v1/me/prefs/{key}", s.handlePrefPut},
 		{"PUT /api/v1/me/playback", s.handlePlaybackStateSave},
 		{"PUT /api/v1/me/providers/ranking", s.handleRankingPut},
 		{"POST /api/v1/me/plays", s.handleRecordPlay},
