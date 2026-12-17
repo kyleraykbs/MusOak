@@ -6,8 +6,11 @@
   of needing their own rendition of it. Deezer finds the seed by ISRC, else by
   artist and title, and returns that artist's radio (open API, no key).
   ListenBrainz looks the seed up in its own metadata (not MusicBrainz, which
-  throttles generic User-Agents), takes 8 similar artists from the labs API,
-  and a random few of each artist's 20 most played recordings; a user token
+  throttles generic User-Agents) and is a song radio: the labs API's
+  recordings most played alongside the seed recording (session-based, 9000
+  days, up to 50). Only when that gives under half a station does it fill
+  from 8 similar artists and a random few of each one's 20 most played
+  recordings (Kyle: "I prefer *real* song radios"); a user token
   (`providers.listenbrainz.tokenFile`) gets past the browser check its API
   puts in front of anonymous callers. Both are off by default. A station is
   the providers taking turns (an even share, best guesses first) and then

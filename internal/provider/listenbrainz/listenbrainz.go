@@ -1,12 +1,13 @@
 // Package listenbrainz suggests songs for a radio from ListenBrainz.
 //
-// ListenBrainz (MetaBrainz) knows which artists people listen to in the same
-// sessions, and which of each artist's songs people actually play. A station
-// here is built the way its own "LB Radio" builds one in artist mode: the
-// seed's artist and the artists most like it, and a few of each one's most
-// played songs, picked at random so the same seed makes a different station
-// each time. It never searches and never downloads; every song it names is
-// matched to a playable source like any other suggestion.
+// ListenBrainz (MetaBrainz) knows which songs people listen to in the same
+// sessions. A station here is a song radio: the recordings most often played
+// alongside the seed recording, from its labs similarity data. When it knows
+// too little about the song itself, the station is filled the way its own "LB
+// Radio" builds one in artist mode: the seed's artist and the artists most
+// like it, and a few of each one's most played songs, picked at random. It
+// never searches and never downloads; every song it names is matched to a
+// playable source like any other suggestion.
 //
 // The seed's artist is found through ListenBrainz's own metadata lookup, not
 // MusicBrainz's search, which throttles anything without a contact address in
@@ -35,9 +36,12 @@ const Name = "listenbrainz"
 const (
 	defaultAPI  = "https://api.listenbrainz.org"
 	defaultLabs = "https://labs.api.listenbrainz.org"
-	// similarAlgorithm is the session-based similarity ListenBrainz's own
-	// pages and LB Radio use.
+	// similarAlgorithm is the session-based artist similarity ListenBrainz's
+	// own pages and LB Radio use.
 	similarAlgorithm = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+	// similarRecordingsAlgorithm is the recording similarity over the longest
+	// history the labs offer (25 years of sessions); it answers up to 50.
+	similarRecordingsAlgorithm = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30"
 	// neighbours is how many similar artists a station draws from, besides
 	// the seed's own.
 	neighbours = 8
@@ -126,6 +130,30 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 		return nil, err
 	}
 
+	var out []provider.Track
+	seen := map[string]bool{seedRecording: true}
+	// The song radio: what people play alongside this very recording.
+	if seedRecording != "" {
+		similar, err := p.similarRecordings(ctx, seedRecording)
+		if err != nil {
+			p.logger.Warn("listenbrainz: similar recordings", "recording", seedRecording, "error", err)
+		}
+		for _, rec := range similar {
+			if len(out) >= limit {
+				break
+			}
+			if rec.RecordingMBID == "" || rec.RecordingName == "" || seen[rec.RecordingMBID] {
+				continue
+			}
+			seen[rec.RecordingMBID] = true
+			out = append(out, toTrack(rec))
+		}
+		if len(out) >= limit/2 {
+			return out, nil
+		}
+	}
+
+	// Too little about the song: its artist and the artists like it.
 	artists := []string{seedArtist}
 	similar, err := p.similar(ctx, seedArtist)
 	if err != nil {
@@ -135,9 +163,7 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 
 	// An even share from each artist, the seed's own included, so no one
 	// artist is the station.
-	each := limit/len(artists) + 1
-	var out []provider.Track
-	seen := map[string]bool{seedRecording: true}
+	each := (limit-len(out))/len(artists) + 1
 	for _, mbid := range artists {
 		if len(out) >= limit || ctx.Err() != nil {
 			break
@@ -208,6 +234,29 @@ func (p *Provider) similar(ctx context.Context, artistMBID string) ([]string, er
 		if len(out) == neighbours {
 			break
 		}
+	}
+	return out, nil
+}
+
+// similarRecordings is the recordings most played alongside this one, most
+// similar first. The labs answer names the artist credit where the
+// popularity API names the artist; both are the line a person reads.
+func (p *Provider) similarRecordings(ctx context.Context, recordingMBID string) ([]popularRecording, error) {
+	query := url.Values{"recording_mbids": {recordingMBID}, "algorithm": {similarRecordingsAlgorithm}}
+	var rows []struct {
+		popularRecording
+		ArtistCreditName string `json:"artist_credit_name"`
+	}
+	if err := p.get(ctx, p.labs+"/similar-recordings/json?"+query.Encode(), false, &rows); err != nil {
+		return nil, err
+	}
+	out := make([]popularRecording, 0, len(rows))
+	for _, row := range rows {
+		rec := row.popularRecording
+		if rec.ArtistName == "" {
+			rec.ArtistName = row.ArtistCreditName
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
