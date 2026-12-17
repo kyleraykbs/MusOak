@@ -50,6 +50,9 @@ const (
 	// people know.
 	popularPool = 20
 	userAgent   = "MusOak/1.0"
+	// apiLookupTimeout bounds the API's own metadata lookup, the last way to
+	// find a seed: it has been seen to hold a connection for 40s and drop it.
+	apiLookupTimeout = 8 * time.Second
 )
 
 // Provider is the ListenBrainz radio source.
@@ -191,29 +194,81 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("listenbrainz radio: nothing found around %q", artist)
+		return nil, fmt.Errorf("ListenBrainz has no listening data around %s yet", artist)
 	}
 	return out, nil
 }
 
 // lookup finds the seed on ListenBrainz: its first artist's MBID, and the
-// recording's when there is one (so the seed is not suggested back).
+// recording's when MusicBrainz knows the song (so the station can be a song
+// radio, and the seed is not suggested back).
+//
+// The labs lookups come first: they answer in well under a second, where the
+// API's own metadata lookup has been seen to hold a connection for 40s and
+// drop it. A song MusicBrainz does not know still has an artist it may know,
+// found through one of that artist's songs. The API lookup is the last try,
+// on a short leash.
 func (p *Provider) lookup(ctx context.Context, artist, title string) (artistMBID, recordingMBID string, err error) {
-	query := url.Values{"artist_name": {artist}}
 	if title != "" {
-		query.Set("recording_name", title)
+		if a, r, ok := p.acrLookup(ctx, artist, title); ok {
+			return a, r, nil
+		}
+	}
+	// The artist through any song of theirs the search knows.
+	query := url.Values{"query": {strings.TrimSpace(artist + " " + title)}}
+	var hits []struct {
+		RecordingName    string `json:"recording_name"`
+		ArtistCreditName string `json:"artist_credit_name"`
+	}
+	if err := p.get(ctx, p.labs+"/recording-search/json?"+query.Encode(), false, &hits); err == nil {
+		for _, hit := range hits {
+			if !strings.EqualFold(strings.TrimSpace(hit.ArtistCreditName), strings.TrimSpace(artist)) {
+				continue
+			}
+			if a, r, ok := p.acrLookup(ctx, hit.ArtistCreditName, hit.RecordingName); ok {
+				if strings.EqualFold(strings.TrimSpace(hit.RecordingName), strings.TrimSpace(title)) {
+					return a, r, nil
+				}
+				return a, "", nil
+			}
+		}
+	}
+
+	short, cancel := context.WithTimeout(ctx, apiLookupTimeout)
+	defer cancel()
+	apiQuery := url.Values{"artist_name": {artist}}
+	if title != "" {
+		apiQuery.Set("recording_name", title)
 	}
 	var found struct {
 		ArtistMBIDs   []string `json:"artist_mbids"`
 		RecordingMBID string   `json:"recording_mbid"`
 	}
-	if err := p.get(ctx, p.api+"/1/metadata/lookup/?"+query.Encode(), true, &found); err != nil {
-		return "", "", err
+	if err := p.get(short, p.api+"/1/metadata/lookup/?"+apiQuery.Encode(), true, &found); err != nil {
+		return "", "", fmt.Errorf("listenbrainz radio: %q by %q is not known to ListenBrainz (%w)", title, artist, err)
 	}
 	if len(found.ArtistMBIDs) == 0 || found.ArtistMBIDs[0] == "" {
 		return "", "", fmt.Errorf("listenbrainz radio: %q by %q is not known to ListenBrainz", title, artist)
 	}
 	return found.ArtistMBIDs[0], found.RecordingMBID, nil
+}
+
+// acrLookup is the labs' exact artist-credit and recording lookup.
+func (p *Provider) acrLookup(ctx context.Context, artist, title string) (artistMBID, recordingMBID string, ok bool) {
+	query := url.Values{"artist_credit_name": {artist}, "recording_name": {title}}
+	var rows []struct {
+		ArtistMBIDs   []string `json:"artist_mbids"`
+		RecordingMBID string   `json:"recording_mbid"`
+	}
+	if err := p.get(ctx, p.labs+"/acr-lookup/json?"+query.Encode(), false, &rows); err != nil {
+		return "", "", false
+	}
+	for _, row := range rows {
+		if len(row.ArtistMBIDs) > 0 && row.ArtistMBIDs[0] != "" {
+			return row.ArtistMBIDs[0], row.RecordingMBID, true
+		}
+	}
+	return "", "", false
 }
 
 // similar is the artists most like this one, best first.
@@ -263,6 +318,10 @@ func (p *Provider) similarRecordings(ctx context.Context, recordingMBID string) 
 
 // popular is an artist's most played recordings, most played first.
 func (p *Provider) popular(ctx context.Context, artistMBID string) ([]popularRecording, error) {
+	// The API has been seen to hold a connection for half a minute: one slow
+	// artist is one artist fewer, not a station that never comes.
+	ctx, cancel := context.WithTimeout(ctx, apiLookupTimeout)
+	defer cancel()
 	var rows []popularRecording
 	err := p.get(ctx, p.api+"/1/popularity/top-recordings-for-artist/"+url.PathEscape(artistMBID), true, &rows)
 	return rows, err
