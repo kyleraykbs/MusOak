@@ -65,3 +65,32 @@ func TestASeedWithoutAnISRCIsSearchedFor(t *testing.T) {
 		t.Fatalf("err = %v, want Deezer's own error", err)
 	}
 }
+
+// A station longer than one answer asks again and keeps only the new songs.
+func TestALongerStationAsksAgain(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/track/isrc:X":
+			_, _ = w.Write([]byte(`{"id": 1, "artist": {"id": 5}}`))
+		case "/artist/5/radio":
+			calls++
+			if calls == 1 {
+				_, _ = w.Write([]byte(`{"data": [{"id": 2, "title": "A", "artist": {"name": "x"}}, {"id": 3, "title": "B", "artist": {"name": "x"}}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"data": [{"id": 3, "title": "B", "artist": {"name": "x"}}, {"id": 4, "title": "C", "artist": {"name": "x"}}]}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	p := NewAt(server.URL, nil)
+	tracks, err := p.Radio(context.Background(), provider.Track{Title: "Seed", ISRC: "X"}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tracks) != 3 || calls != 2 {
+		t.Fatalf("tracks = %d after %d calls, want 3 from 2 (the repeat thrown out)", len(tracks), calls)
+	}
+}

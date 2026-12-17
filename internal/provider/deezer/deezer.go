@@ -28,6 +28,9 @@ const Name = "deezer"
 
 const defaultBase = "https://api.deezer.com"
 
+// radioCalls is how many times a station is asked of Deezer's radio at most.
+const radioCalls = 3
+
 // Provider is the Deezer radio source.
 type Provider struct {
 	base   string
@@ -99,26 +102,42 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 	if limit <= 0 {
 		limit = 25
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > radioCalls*100 {
+		limit = radioCalls * 100
 	}
 	artistID, seedID, err := p.findArtist(ctx, seed)
 	if err != nil {
 		return nil, err
 	}
-	var page struct {
-		deezerError
-		Data []deezerTrack `json:"data"`
-	}
-	if err := p.get(ctx, "/artist/"+strconv.FormatInt(artistID, 10)+"/radio?limit="+strconv.Itoa(limit), &page); err != nil {
-		return nil, err
-	}
-	out := make([]provider.Track, 0, len(page.Data))
-	for _, item := range page.Data {
-		if item.ID == 0 || item.ID == seedID || item.Title == "" {
-			continue
+	// The radio answers at most 100 songs, a different 100 each time it is
+	// asked: a longer station is asked for again, up to a few times, with the
+	// songs it already gave thrown out.
+	perCall := min(limit, 100)
+	seen := map[int64]bool{seedID: true}
+	var out []provider.Track
+	for call := 0; call < radioCalls && len(out) < limit; call++ {
+		var page struct {
+			deezerError
+			Data []deezerTrack `json:"data"`
 		}
-		out = append(out, toTrack(item))
+		if err := p.get(ctx, "/artist/"+strconv.FormatInt(artistID, 10)+"/radio?limit="+strconv.Itoa(perCall), &page); err != nil {
+			if len(out) > 0 {
+				break
+			}
+			return nil, err
+		}
+		fresh := 0
+		for _, item := range page.Data {
+			if item.ID == 0 || seen[item.ID] || item.Title == "" || len(out) >= limit {
+				continue
+			}
+			seen[item.ID] = true
+			out = append(out, toTrack(item))
+			fresh++
+		}
+		if fresh == 0 {
+			break // it has nothing more to give
+		}
 	}
 	return out, nil
 }
