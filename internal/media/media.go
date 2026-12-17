@@ -559,14 +559,15 @@ func (m *Manager) fetch(ctx context.Context, variantID uuid.UUID, primary bool) 
 	return final, nil
 }
 
-// TrimTrailingSilence takes the silence off the end of a rendition that ends in
-// some, in place, and records the new length. It reports whether it rewrote the
+// TrimSilence takes the silence off either end of a rendition that has some,
+// in place, and records the new length. It reports whether it rewrote the
 // file.
 //
 // A room plays to the end of the file, so a file that ends in a second of
-// silence is a second of the room sitting quiet before the next song. Downloads
+// silence is a second of the room sitting quiet before the next song, and a
+// crossfade into a file that opens on silence fades into nothing. Downloads
 // are cut as they arrive; this is for the ones fetched before that was true.
-func (m *Manager) TrimTrailingSilence(ctx context.Context, variantID uuid.UUID) (bool, error) {
+func (m *Manager) TrimSilence(ctx context.Context, variantID uuid.UUID) (bool, error) {
 	file, err := m.db.MediaFile(ctx, variantID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -579,14 +580,14 @@ func (m *Manager) TrimTrailingSilence(ctx context.Context, variantID uuid.UUID) 
 		return false, nil
 	}
 
-	end := ffmpeg.TrailingSilence(ctx, file.Path)
-	if end <= 0 {
+	start, end := ffmpeg.Silence(ctx, file.Path)
+	if start <= 0 && end <= 0 {
 		return false, nil
 	}
 
 	tmp := file.Path + ".trim"
 	defer os.Remove(tmp)
-	if err := ffmpeg.TrimTo(ctx, file.Path, tmp, end); err != nil {
+	if err := ffmpeg.TrimTo(ctx, file.Path, tmp, start, end); err != nil {
 		return false, err
 	}
 	sum, size, err := hashFile(tmp)
@@ -609,13 +610,13 @@ func (m *Manager) TrimTrailingSilence(ctx context.Context, variantID uuid.UUID) 
 	if err := m.db.UpsertMediaFile(ctx, file); err != nil {
 		return false, err
 	}
-	m.logger.Info("media: cut the silence off the end",
-		"variant", variantID, "was_ms", before, "now_ms", file.DurationMs)
+	m.logger.Info("media: cut the silence off the ends",
+		"variant", variantID, "was_ms", before, "now_ms", file.DurationMs, "cut_start_ms", start.Milliseconds())
 	return true, nil
 }
 
 // TrimAll walks every rendition on disk and takes the silence off the ones that
-// end in some. It is for a library fetched before the transcode cut them, and it
+// open or end on some. It is for a library fetched before the transcode cut them, and it
 // is safe to run again: a file with nothing to cut is left exactly as it is.
 func (m *Manager) TrimAll(ctx context.Context, progress func(done, total int)) (int, int, error) {
 	files, err := m.db.MediaFiles(ctx)
@@ -627,7 +628,7 @@ func (m *Manager) TrimAll(ctx context.Context, progress func(done, total int)) (
 		if err := ctx.Err(); err != nil {
 			return trimmed, i, err
 		}
-		changed, err := m.TrimTrailingSilence(ctx, file.VariantID)
+		changed, err := m.TrimSilence(ctx, file.VariantID)
 		switch {
 		case err != nil:
 			m.logger.Warn("media: could not trim a rendition", "variant", file.VariantID, "error", err)

@@ -15,7 +15,7 @@ import (
 
 func main() {
 	configPath := flag.String("config", "", "path to config file (default: $MUSOAK_CONFIG, else $XDG_CONFIG_HOME/musoak/config.json)")
-	trimMedia := flag.Bool("trim-media", false, "cut the trailing silence off every stored rendition, then exit")
+	trimMedia := flag.Bool("trim-media", false, "cut the silence off both ends of every stored rendition, then exit")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))

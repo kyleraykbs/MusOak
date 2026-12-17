@@ -145,6 +145,47 @@ func TestToOpusTrimsTrailingSilence(t *testing.T) {
 	}
 }
 
+// Silence at the start goes too: a crossfade into a song that opens on two
+// seconds of nothing is a fade into nothing.
+func TestToOpusTrimsLeadingSilence(t *testing.T) {
+	dir := t.TempDir()
+	if len(Missing()) > 0 {
+		t.Skipf("ffmpeg/ffprobe unavailable: %v", Missing())
+	}
+	ctx := context.Background()
+
+	src := filepath.Join(dir, "padded.opus")
+	if _, err := run(ctx, ffmpegName,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+		"-af", "adelay=2000,apad", "-t", "5",
+		"-c:a", "libopus", "-f", "opus", src); err != nil {
+		t.Fatalf("render padded tone: %v", err)
+	}
+	start, end := Silence(ctx, src)
+	if start < 1800*time.Millisecond || start > 2200*time.Millisecond {
+		t.Fatalf("leading silence ends at %v, want ~2s", start)
+	}
+	if end < 3300*time.Millisecond || end > 3700*time.Millisecond {
+		t.Fatalf("trailing silence starts at %v, want ~3.5s", end)
+	}
+	dst := filepath.Join(dir, "trimmed.opus")
+	if err := ToOpus(ctx, src, dst); err != nil {
+		t.Fatalf("ToOpus: %v", err)
+	}
+	dstDur, err := Duration(ctx, dst)
+	if err != nil {
+		t.Fatalf("Duration(dst): %v", err)
+	}
+	if dstDur < 1300*time.Millisecond || dstDur > 1900*time.Millisecond {
+		t.Errorf("duration = %v, want both silences cut, leaving the ~1.5s tone", dstDur)
+	}
+	// What is left opens on sound.
+	if again, _ := Silence(ctx, dst); again != 0 {
+		t.Errorf("the trimmed file still opens on %v of silence", again)
+	}
+}
+
 // The key/value lines below are what `ffmpeg -progress pipe:1` writes, taken
 // from ffmpeg 9.0.1 transcoding a 2 second file: a block per stats period, the
 // same position under both time names, and progress=end closing the run.

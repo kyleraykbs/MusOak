@@ -74,10 +74,11 @@ func AudioCodec(ctx context.Context, path string) (string, error) {
 }
 
 // ToOpus writes dst as an Ogg/Opus file. Opus input is remuxed bit-exactly,
-// anything else is encoded. A file that ends in silence is cut where the sound
-// stops, so the stored length is the length of the music.
+// anything else is encoded. Silence at either end is cut, so the stored file
+// starts where the sound starts and stops where it stops.
 func ToOpus(ctx context.Context, src, dst string) error {
-	return trimTo(ctx, src, dst, TrailingSilence(ctx, src), 0, nil)
+	start, end := Silence(ctx, src)
+	return trimTo(ctx, src, dst, start, end, 0, nil)
 }
 
 // ScaleImage writes dst as a JPEG no wider than width, keeping the aspect ratio.
@@ -133,42 +134,56 @@ func ToOpusWithProgress(ctx context.Context, src, dst string, progress ProgressF
 		// source really cannot be read.
 		length = 0
 	}
-	return trimTo(ctx, src, dst, trailingSilence(ctx, src, length), length, progress)
+	start, end := silence(ctx, src, length)
+	return trimTo(ctx, src, dst, start, end, length, progress)
 }
 
-// TrailingSilence reports where a file's sound stops, or zero when there is
-// nothing worth cutting.
+// Silence reports where a file's sound starts and stops: start is zero when it
+// does not open on silence worth cutting, end is zero when it does not close
+// on any.
 //
-// A download often ends in a second or two of silence. Kept, it becomes a
-// second or two of the room sitting in silence before the next song: the room
-// plays to the end of the file, and the file ends where the silence ends.
-func TrailingSilence(ctx context.Context, src string) time.Duration {
+// A download often opens or ends on a second or two of silence. At the end it
+// is the room sitting quiet before the next song - the room plays to the end of
+// the file - and at either end it is a gap a crossfade fades into nothing.
+func Silence(ctx context.Context, src string) (start, end time.Duration) {
 	duration, err := Duration(ctx, src)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	return trailingSilence(ctx, src, duration)
+	return silence(ctx, src, duration)
 }
 
-// trailingSilence is TrailingSilence with the length already probed.
-func trailingSilence(ctx context.Context, src string, duration time.Duration) time.Duration {
-	end, err := AudibleEnd(ctx, src, duration)
-	if err != nil || end <= 0 || duration-end < trailingSilenceFloor {
-		return 0
+// silence is Silence with the length already probed.
+func silence(ctx context.Context, src string, duration time.Duration) (start, end time.Duration) {
+	start, end, err := AudibleSpan(ctx, src, duration)
+	if err != nil {
+		return 0, 0
 	}
-	return end
+	if start < silenceFloor {
+		start = 0
+	}
+	if end <= 0 || duration-end < silenceFloor {
+		end = 0
+	}
+	// Nothing audible at all, or a cut that would leave nearly nothing: the
+	// file is kept as it is rather than trimmed to a blip.
+	if end > 0 && end-start < time.Second {
+		return 0, 0
+	}
+	return start, end
 }
 
-// TrimTo writes src as an Ogg/Opus file, stopping at end when it is positive.
-// Opus input is copied bit-exactly; anything else is encoded, and either way
-// every sample that is kept is the sample that was there.
-func TrimTo(ctx context.Context, src, dst string, end time.Duration) error {
-	return trimTo(ctx, src, dst, end, 0, nil)
+// TrimTo writes src as an Ogg/Opus file holding only start to end; a zero
+// start keeps the opening and a zero end the close. Opus input is copied
+// bit-exactly; anything else is encoded, and either way every sample that is
+// kept is the sample that was there.
+func TrimTo(ctx context.Context, src, dst string, start, end time.Duration) error {
+	return trimTo(ctx, src, dst, start, end, 0, nil)
 }
 
 // trimTo is the one transcode: total is the source's length, for the progress
 // reading to count against, and progress is nil when nobody is listening.
-func trimTo(ctx context.Context, src, dst string, end, total time.Duration, progress ProgressFunc) error {
+func trimTo(ctx context.Context, src, dst string, start, end, total time.Duration, progress ProgressFunc) error {
 	codec, err := AudioCodec(ctx, src)
 	if err != nil {
 		return err
@@ -179,8 +194,11 @@ func trimTo(ctx context.Context, src, dst string, end, total time.Duration, prog
 	} else {
 		args = append(args, "-c:a", "libopus", "-b:a", "192k")
 	}
+	if start > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(start.Seconds(), 'f', 3, 64))
+	}
 	if end > 0 {
-		args = append(args, "-t", strconv.FormatFloat(end.Seconds(), 'f', 3, 64))
+		args = append(args, "-t", strconv.FormatFloat((end-start).Seconds(), 'f', 3, 64))
 	}
 	if progress != nil {
 		args = append(args, "-progress", "pipe:1")
@@ -195,9 +213,10 @@ func trimTo(ctx context.Context, src, dst string, end, total time.Duration, prog
 	return runWithProgress(ctx, ffmpegName, args, total, progress)
 }
 
-// trailingSilenceFloor is how much silence at the end of a file is worth
-// cutting. Anything shorter is the tail of a fade, not a gap.
-const trailingSilenceFloor = 300 * time.Millisecond
+// silenceFloor is how much silence at either end of a file is worth cutting.
+// Anything shorter is the tail of a fade or a breath before the downbeat, not
+// a gap.
+const silenceFloor = 300 * time.Millisecond
 
 // execTimeout bounds one ffmpeg or ffprobe run. Every call goes through run,
 // runCombined or runWithProgress, and any of them can hang: a probe on a file
@@ -213,37 +232,41 @@ var (
 	silenceEndPattern   = regexp.MustCompile(`silence_end: ([0-9.]+)`)
 )
 
-// AudibleEnd reports where a file's sound stops, or zero when it does not end
-// in silence. Downloads routinely carry a second or two of it, and a room that
-// plays to the container's end sits in that silence before the next song.
-func AudibleEnd(ctx context.Context, path string, duration time.Duration) (time.Duration, error) {
+// AudibleSpan reports where a file's sound starts and stops: start is zero when
+// it does not open on silence, end is zero when it does not close on it.
+// Downloads routinely carry a second or two at either end.
+func AudibleSpan(ctx context.Context, path string, duration time.Duration) (start, end time.Duration, err error) {
 	out, err := runCombined(ctx, ffmpegName,
 		"-hide_banner", "-nostats",
 		"-i", path,
 		"-af", "silencedetect=noise=-50dB:d=0.3",
 		"-f", "null", "-")
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	starts := silenceStartPattern.FindAllStringSubmatch(out, -1)
 	ends := silenceEndPattern.FindAllStringSubmatch(out, -1)
 	if len(starts) == 0 || len(ends) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
-	// Only a silence that runs to the end of the file is trailing silence; one
-	// in the middle is part of the music.
-	lastStart, err := strconv.ParseFloat(starts[len(starts)-1][1], 64)
-	if err != nil {
-		return 0, nil
+	seconds := func(match []string) (float64, bool) {
+		value, err := strconv.ParseFloat(match[1], 64)
+		return value, err == nil
 	}
-	lastEnd, err := strconv.ParseFloat(ends[len(ends)-1][1], 64)
-	if err != nil {
-		return 0, nil
+	// Only a silence that opens the file is leading silence, and only one that
+	// runs to its end is trailing silence; one in the middle is part of the
+	// music.
+	if firstStart, ok := seconds(starts[0]); ok && firstStart <= 0.05 {
+		if firstEnd, ok := seconds(ends[0]); ok && duration.Seconds()-firstEnd > 0.15 {
+			start = time.Duration(firstEnd * float64(time.Second))
+		}
 	}
-	if duration.Seconds()-lastEnd > 0.15 {
-		return 0, nil
+	lastStart, okStart := seconds(starts[len(starts)-1])
+	lastEnd, okEnd := seconds(ends[len(ends)-1])
+	if okStart && okEnd && duration.Seconds()-lastEnd <= 0.15 {
+		end = time.Duration(lastStart * float64(time.Second))
 	}
-	return time.Duration(lastStart * float64(time.Second)), nil
+	return start, end, nil
 }
 
 // runWithProgress runs one ffmpeg pass and reads the key/value stream that
