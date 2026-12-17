@@ -143,6 +143,9 @@ the client; a missing file at the last location is not an error (defaults apply)
 | `providers.spotify.enabled` | `false` | Spotify: metadata only (audio is DRM-protected). |
 | `providers.spotify.clientId` / `clientSecret` | `""` | Spotify application credentials. Keep the secret out of the Nix store; use `services.musoakd.configFile`. |
 | `providers.spotify.clientSecretFile` | `""` | A file holding the client secret, read at startup in place of `clientSecret` (NixOS: `providers.spotify.clientSecretFile`). |
+| `providers.deezer.enabled` | `false` | Deezer: a radio source only (its artist radio); no account or key. |
+| `providers.listenbrainz.enabled` | `false` | ListenBrainz: a radio source only (similar artists and their most played songs). |
+| `providers.listenbrainz.token` / `tokenFile` | `""` | A ListenBrainz user token, or a file holding one. Its API turns anonymous callers away more often than not. |
 | `defaultProviderOrder` | `["ytmusic","spotify"]` | Fallback preference; every entry must be a known provider and cover the enabled ones. |
 | `prefetchCount` | `3` | How many upcoming tracks a client keeps downloaded. |
 | `match.threshold` | `0.8` | Score in (0,1] above which two renditions are the same recording. |

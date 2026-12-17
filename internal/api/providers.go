@@ -16,6 +16,9 @@ type providerResponse struct {
 type providerCaps struct {
 	Search   bool `json:"search"`
 	Download bool `json:"download"`
+	// Radio says the provider can build a station: what a client offers to
+	// pick from when it starts a radio.
+	Radio bool `json:"radio"`
 }
 
 // handleProviders lists the enabled providers and what they can do. Clients
@@ -28,7 +31,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		caps := p.Capabilities()
 		entry := providerResponse{
 			Name:         p.Name(),
-			Capabilities: providerCaps{Search: caps.Search, Download: caps.Download},
+			Capabilities: providerCaps{Search: caps.Search, Download: caps.Download, Radio: caps.Radio},
 		}
 		if deps := missing[p.Name()]; len(deps) > 0 {
 			entry.MissingDeps = append([]string(nil), deps...)

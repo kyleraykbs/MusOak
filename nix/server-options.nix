@@ -93,6 +93,37 @@ rec {
         '';
       };
     };
+    deezer.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Use Deezer's artist radio as a radio source. It needs no account or
+        key; it only suggests songs, which are played through a matched
+        rendition from a downloadable provider.
+      '';
+    };
+    listenbrainz = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Use ListenBrainz as a radio source: the seed's artist, the artists
+          people listen to alongside it, and their most played songs. It only
+          suggests songs.
+        '';
+      };
+      tokenFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/run/secrets/musoak-listenbrainz-token";
+        description = ''
+          A file holding a ListenBrainz user token, read by the server's user
+          at startup. Its API turns anonymous callers away more often than not,
+          so this is what makes the source dependable. It never enters the Nix
+          store.
+        '';
+      };
+    };
   };
 
   defaultProviderOrder = lib.mkOption {
@@ -169,6 +200,12 @@ rec {
           clientSecret = cfg.providers.spotify.clientSecret;
         } // lib.optionalAttrs (cfg.providers.spotify.clientSecretFile != null) {
           clientSecretFile = cfg.providers.spotify.clientSecretFile;
+        };
+        deezer.enabled = cfg.providers.deezer.enable;
+        listenbrainz = {
+          enabled = cfg.providers.listenbrainz.enable;
+        } // lib.optionalAttrs (cfg.providers.listenbrainz.tokenFile != null) {
+          tokenFile = cfg.providers.listenbrainz.tokenFile;
         };
       };
       defaultProviderOrder = cfg.defaultProviderOrder;

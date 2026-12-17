@@ -1,0 +1,270 @@
+// Package listenbrainz suggests songs for a radio from ListenBrainz.
+//
+// ListenBrainz (MetaBrainz) knows which artists people listen to in the same
+// sessions, and which of each artist's songs people actually play. A station
+// here is built the way its own "LB Radio" builds one in artist mode: the
+// seed's artist and the artists most like it, and a few of each one's most
+// played songs, picked at random so the same seed makes a different station
+// each time. It never searches and never downloads; every song it names is
+// matched to a playable source like any other suggestion.
+//
+// The seed's artist is found through ListenBrainz's own metadata lookup, not
+// MusicBrainz's search, which throttles anything without a contact address in
+// its User-Agent.
+package listenbrainz
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/kyleraykbs/MusOak/internal/provider"
+)
+
+// Name is the provider's registry name.
+const Name = "listenbrainz"
+
+const (
+	defaultAPI  = "https://api.listenbrainz.org"
+	defaultLabs = "https://labs.api.listenbrainz.org"
+	// similarAlgorithm is the session-based similarity ListenBrainz's own
+	// pages and LB Radio use.
+	similarAlgorithm = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+	// neighbours is how many similar artists a station draws from, besides
+	// the seed's own.
+	neighbours = 8
+	// popularPool is how far down each artist's most-played list a station
+	// picks from: deep enough to vary, shallow enough to stay their songs
+	// people know.
+	popularPool = 20
+	userAgent   = "MusOak/1.0"
+)
+
+// Provider is the ListenBrainz radio source.
+type Provider struct {
+	api, labs string
+	token     string
+	http      *http.Client
+	logger    *slog.Logger
+	shuffle   func(n int, swap func(i, j int))
+}
+
+// New builds the provider against ListenBrainz itself. The token is a user
+// token; empty asks anonymously, which its API often turns away.
+func New(token string, logger *slog.Logger) *Provider {
+	return NewAt(defaultAPI, defaultLabs, token, logger)
+}
+
+// NewAt builds the provider against other base URLs; tests use it.
+func NewAt(api, labs, token string, logger *slog.Logger) *Provider {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Provider{
+		api:     strings.TrimRight(api, "/"),
+		labs:    strings.TrimRight(labs, "/"),
+		token:   strings.TrimSpace(token),
+		http:    &http.Client{Timeout: 20 * time.Second},
+		logger:  logger,
+		shuffle: rand.Shuffle,
+	}
+}
+
+// Name implements provider.Provider.
+func (p *Provider) Name() string { return Name }
+
+// Capabilities implements provider.Provider: a radio, from the seed's metadata.
+func (p *Provider) Capabilities() provider.Caps {
+	return provider.Caps{Radio: true, RadioFromMetadata: true}
+}
+
+// Search implements provider.Provider; ListenBrainz is not searched here.
+func (p *Provider) Search(context.Context, string, provider.SearchOpts) ([]provider.Track, error) {
+	return nil, errors.New("listenbrainz: search is not offered")
+}
+
+// Download implements provider.Provider; ListenBrainz has no audio.
+func (p *Provider) Download(context.Context, string, string, provider.ProgressFunc) error {
+	return errors.New("listenbrainz: downloads are not offered")
+}
+
+type popularRecording struct {
+	RecordingMBID string `json:"recording_mbid"`
+	RecordingName string `json:"recording_name"`
+	ArtistName    string `json:"artist_name"`
+	Length        int64  `json:"length"`
+	ReleaseName   string `json:"release_name"`
+	ReleaseMBID   string `json:"caa_release_mbid"`
+	CAAID         int64  `json:"caa_id"`
+}
+
+// Radio implements provider.RadioProvider.
+func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([]provider.Track, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	artist := ""
+	if len(seed.Artists) > 0 {
+		artist = seed.Artists[0]
+	}
+	if artist == "" {
+		return nil, errors.New("listenbrainz radio: the seed has no artist")
+	}
+	seedArtist, seedRecording, err := p.lookup(ctx, artist, seed.Title)
+	if err != nil {
+		return nil, err
+	}
+
+	artists := []string{seedArtist}
+	similar, err := p.similar(ctx, seedArtist)
+	if err != nil {
+		p.logger.Warn("listenbrainz: similar artists", "artist", artist, "error", err)
+	}
+	artists = append(artists, similar...)
+
+	// An even share from each artist, the seed's own included, so no one
+	// artist is the station.
+	each := limit/len(artists) + 1
+	var out []provider.Track
+	seen := map[string]bool{seedRecording: true}
+	for _, mbid := range artists {
+		if len(out) >= limit || ctx.Err() != nil {
+			break
+		}
+		popular, err := p.popular(ctx, mbid)
+		if err != nil {
+			p.logger.Debug("listenbrainz: popular recordings", "artist", mbid, "error", err)
+			continue
+		}
+		if len(popular) > popularPool {
+			popular = popular[:popularPool]
+		}
+		p.shuffle(len(popular), func(i, j int) { popular[i], popular[j] = popular[j], popular[i] })
+		taken := 0
+		for _, rec := range popular {
+			if taken >= each || len(out) >= limit {
+				break
+			}
+			if rec.RecordingMBID == "" || rec.RecordingName == "" || seen[rec.RecordingMBID] {
+				continue
+			}
+			seen[rec.RecordingMBID] = true
+			out = append(out, toTrack(rec))
+			taken++
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("listenbrainz radio: nothing found around %q", artist)
+	}
+	return out, nil
+}
+
+// lookup finds the seed on ListenBrainz: its first artist's MBID, and the
+// recording's when there is one (so the seed is not suggested back).
+func (p *Provider) lookup(ctx context.Context, artist, title string) (artistMBID, recordingMBID string, err error) {
+	query := url.Values{"artist_name": {artist}}
+	if title != "" {
+		query.Set("recording_name", title)
+	}
+	var found struct {
+		ArtistMBIDs   []string `json:"artist_mbids"`
+		RecordingMBID string   `json:"recording_mbid"`
+	}
+	if err := p.get(ctx, p.api+"/1/metadata/lookup/?"+query.Encode(), true, &found); err != nil {
+		return "", "", err
+	}
+	if len(found.ArtistMBIDs) == 0 || found.ArtistMBIDs[0] == "" {
+		return "", "", fmt.Errorf("listenbrainz radio: %q by %q is not known to ListenBrainz", title, artist)
+	}
+	return found.ArtistMBIDs[0], found.RecordingMBID, nil
+}
+
+// similar is the artists most like this one, best first.
+func (p *Provider) similar(ctx context.Context, artistMBID string) ([]string, error) {
+	query := url.Values{"artist_mbids": {artistMBID}, "algorithm": {similarAlgorithm}}
+	var rows []struct {
+		ArtistMBID string `json:"artist_mbid"`
+	}
+	if err := p.get(ctx, p.labs+"/similar-artists/json?"+query.Encode(), false, &rows); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, neighbours)
+	for _, row := range rows {
+		if row.ArtistMBID == "" || row.ArtistMBID == artistMBID {
+			continue
+		}
+		out = append(out, row.ArtistMBID)
+		if len(out) == neighbours {
+			break
+		}
+	}
+	return out, nil
+}
+
+// popular is an artist's most played recordings, most played first.
+func (p *Provider) popular(ctx context.Context, artistMBID string) ([]popularRecording, error) {
+	var rows []popularRecording
+	err := p.get(ctx, p.api+"/1/popularity/top-recordings-for-artist/"+url.PathEscape(artistMBID), true, &rows)
+	return rows, err
+}
+
+func toTrack(rec popularRecording) provider.Track {
+	track := provider.Track{
+		ProviderTrackID: rec.RecordingMBID,
+		Title:           rec.RecordingName,
+		Album:           rec.ReleaseName,
+		DurationMs:      rec.Length,
+	}
+	if rec.ArtistName != "" {
+		track.Artists = []string{rec.ArtistName}
+	}
+	if rec.ReleaseMBID != "" && rec.CAAID != 0 {
+		track.ArtworkURL = fmt.Sprintf("https://coverartarchive.org/release/%s/%d-500.jpg", rec.ReleaseMBID, rec.CAAID)
+	}
+	return track
+}
+
+// get reads one JSON answer. The token goes only to ListenBrainz's own API.
+// A page that is not JSON is the browser check ListenBrainz puts in front of
+// callers it does not recognise, and is said as such.
+func (p *Provider) get(ctx context.Context, target string, authed bool, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "application/json")
+	if authed && p.token != "" {
+		req.Header.Set("Authorization", "Token "+p.token)
+	}
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("listenbrainz: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return fmt.Errorf("listenbrainz: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("listenbrainz: %s answered %d", req.URL.Path, resp.StatusCode)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		if strings.HasPrefix(strings.TrimSpace(string(raw)), "<") {
+			return errors.New("listenbrainz: turned away by its browser check (a user token gets past it)")
+		}
+		return fmt.Errorf("listenbrainz: %w", err)
+	}
+	return nil
+}

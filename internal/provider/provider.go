@@ -27,6 +27,11 @@ type Caps struct {
 	SearchArtists bool
 	// Radio reports that the provider can build a station from a seed track.
 	Radio bool
+	// RadioFromMetadata reports that the station is grown from the seed's
+	// title, artists and ISRC rather than the provider's own rendition of it:
+	// a service that only suggests songs (Last.fm, Deezer's radio) has no
+	// rendition of anything, and is not asked for one.
+	RadioFromMetadata bool
 	// Playlists reports that the provider can search its playlists and list
 	// their tracks. A playlist belongs to one provider: two services offering
 	// the same name are different lists, so they are never merged.

@@ -1,5 +1,24 @@
 # Decisions
 
+## 2026-12-17 Deezer and ListenBrainz as radio sources; stations are shuffled
+- Decision: two providers that only build radios (`Caps.RadioFromMetadata`):
+  they are told the seed's title, artists and ISRC (`radio.describe`) instead
+  of needing their own rendition of it. Deezer finds the seed by ISRC, else by
+  artist and title, and returns that artist's radio (open API, no key).
+  ListenBrainz looks the seed up in its own metadata (not MusicBrainz, which
+  throttles generic User-Agents), takes 8 similar artists from the labs API,
+  and a random few of each artist's 20 most played recordings; a user token
+  (`providers.listenbrainz.tokenFile`) gets past the browser check its API
+  puts in front of anonymous callers. Both are off by default. A station is
+  the providers taking turns (an even share, best guesses first) and then
+  shuffled. Radio-only providers are not search platforms and not in the
+  source ranking.
+- Why: Kyle asked for better radios, Deezer and Last.fm, mixed randomly.
+  Last.fm was dropped: API keys need Last.fm Pro since 2026-12-01; Kyle chose
+  ListenBrainz instead. LB Radio's own endpoint answered 502 when tried, so
+  the station is built from the same data it uses.
+- Reversible: yes
+
 ## 2026-12-16 Rooms survive a restart
 - Decision: the room manager saves every open room to
   `<storageDir>/rooms.json` (mode 0600: it holds room passwords) when it

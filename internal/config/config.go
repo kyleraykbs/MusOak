@@ -69,11 +69,28 @@ type YouTubeSpec struct {
 	CookiesFile string `json:"cookiesFile"`
 }
 
+// ListenBrainzSpec configures the ListenBrainz radio source. It suggests
+// songs for a station and nothing else. Its API answers anonymous callers
+// with a browser check as often as not, so a user token (from the account's
+// settings page) is what makes it dependable.
+type ListenBrainzSpec struct {
+	Enabled bool   `json:"enabled"`
+	Token   string `json:"token"`
+	// TokenFile names a file holding the token, read at startup in place of
+	// Token, so a config that lands somewhere readable need not carry it.
+	TokenFile string `json:"tokenFile"`
+}
+
 // Providers holds the per-provider configuration.
 type Providers struct {
 	YTMusic YTMusicSpec `json:"ytmusic"`
 	YouTube YouTubeSpec `json:"youtube"`
 	Spotify SpotifySpec `json:"spotify"`
+	// Deezer is a radio source only: its artist radio is open, with no key.
+	// Off unless the config says so, like every source that calls out to a
+	// third party on its own.
+	Deezer       ProviderSpec     `json:"deezer"`
+	ListenBrainz ListenBrainzSpec `json:"listenbrainz"`
 }
 
 // ListenTogether holds the room tunables.
@@ -282,6 +299,13 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("read serverPasswordFile: %w", err)
 		}
 		cfg.ServerPassword = strings.TrimRight(string(raw), "\r\n")
+	}
+	if file := cfg.Providers.ListenBrainz.TokenFile; file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("read providers.listenbrainz.tokenFile: %w", err)
+		}
+		cfg.Providers.ListenBrainz.Token = strings.TrimSpace(string(raw))
 	}
 	if file := cfg.Providers.Spotify.ClientSecretFile; file != "" {
 		raw, err := os.ReadFile(file)

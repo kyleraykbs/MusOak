@@ -25,6 +25,8 @@ import (
 	"github.com/kyleraykbs/MusOak/internal/media"
 	"github.com/kyleraykbs/MusOak/internal/prefetch"
 	"github.com/kyleraykbs/MusOak/internal/provider"
+	"github.com/kyleraykbs/MusOak/internal/provider/deezer"
+	"github.com/kyleraykbs/MusOak/internal/provider/listenbrainz"
 	"github.com/kyleraykbs/MusOak/internal/provider/spotify"
 	"github.com/kyleraykbs/MusOak/internal/provider/youtube"
 	"github.com/kyleraykbs/MusOak/internal/provider/ytmusic"
@@ -160,7 +162,15 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	s.registerProviders()
 	// The ranking order must cover every enabled provider, even one the
 	// configured default order predates.
-	s.ranking.SetEnabledProviders(s.providers.Names())
+	// A radio-only source is never where a song plays from, so it has no
+	// place in the order sources are tried in.
+	sources := make([]string, 0, len(s.providers.Names()))
+	for _, p := range s.providers.All() {
+		if searches(p) || p.Capabilities().Download {
+			sources = append(sources, p.Name())
+		}
+	}
+	s.ranking.SetEnabledProviders(sources)
 	s.logProviderDeps()
 	s.routes()
 	return s, nil
@@ -251,6 +261,18 @@ func (s *Server) registerProviders() {
 			s.cfg.Providers.Spotify.ClientSecret,
 			s.logger,
 		))
+	}
+	// Radio sources: they only suggest songs for a station, and the station's
+	// songs are matched to a playable source like any other.
+	if s.cfg.Providers.Deezer.Enabled {
+		s.providers.Register(deezer.New(s.logger))
+	}
+	if s.cfg.Providers.ListenBrainz.Enabled {
+		if s.cfg.Providers.ListenBrainz.Token == "" {
+			s.logger.Warn("listenbrainz is enabled without a user token; its API often turns anonymous callers away",
+				"hint", "set providers.listenbrainz.token or providers.listenbrainz.tokenFile")
+		}
+		s.providers.Register(listenbrainz.New(s.cfg.Providers.ListenBrainz.Token, s.logger))
 	}
 	// A Spotify playlist is importable whether or not Spotify is one of this
 	// server's providers: its public playlists are read from the embed page,

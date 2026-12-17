@@ -128,7 +128,7 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 		"top level":   `{"lsten": ":8080"}`,
 		"nested":      `{"providers": {"ytmusic": {"nabled": true}}}`,
 		"deeper":      `{"listenTogether": {"skipThreshold": 2, "nope": 1}}`,
-		"provider id": `{"providers": {"deezer": {"enabled": true}}}`,
+		"provider id": `{"providers": {"napster": {"enabled": true}}}`,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {

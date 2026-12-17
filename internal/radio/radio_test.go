@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ type fakeRadio struct {
 
 	calls   int
 	seeds   []string
+	got     []provider.Track
 	album   *provider.AlbumDetail
 	albums  []provider.Album
 	artists []provider.Artist
@@ -36,11 +38,14 @@ func (f *fakeRadio) Capabilities() provider.Caps { return f.caps }
 func (f *fakeRadio) Search(ctx context.Context, q string, opts provider.SearchOpts) ([]provider.Track, error) {
 	return nil, nil
 }
-func (f *fakeRadio) Download(ctx context.Context, id, dest string, _ provider.ProgressFunc) error { return nil }
+func (f *fakeRadio) Download(ctx context.Context, id, dest string, _ provider.ProgressFunc) error {
+	return nil
+}
 
 func (f *fakeRadio) Radio(ctx context.Context, seed provider.Track, limit int) ([]provider.Track, error) {
 	f.calls++
 	f.seeds = append(f.seeds, seed.ProviderTrackID)
+	f.got = append(f.got, seed)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -140,11 +145,14 @@ func TestGenerateInterleavesTheSelectedProviders(t *testing.T) {
 		t.Fatalf("tracks = %d, want 5 (%v)", len(result.Tracks), titles(result.Tracks))
 	}
 
-	// The mix alternates, so the first four are one from each in turn.
-	want := []string{"YT One", "Spotify One", "YT Two", "Spotify Two"}
-	for i, title := range want {
-		if result.Tracks[i].Title != title {
-			t.Fatalf("track %d = %q, want %q (all: %v)", i, result.Tracks[i].Title, title, titles(result.Tracks))
+	// Every suggestion made it in; the order is a shuffle.
+	got := map[string]bool{}
+	for _, track := range result.Tracks {
+		got[track.Title] = true
+	}
+	for _, title := range []string{"YT One", "YT Two", "YT Three", "Spotify One", "Spotify Two"} {
+		if !got[title] {
+			t.Fatalf("%q is missing from the station: %v", title, titles(result.Tracks))
 		}
 	}
 
@@ -316,4 +324,71 @@ func titles(tracks []store.Track) []string {
 		out = append(out, track.Title)
 	}
 	return out
+}
+
+// Each provider gets an even share - the providers take turns, best guesses
+// first - and the station is shuffled together rather than alternating.
+func TestAStationIsAnEvenShareShuffledTogether(t *testing.T) {
+	ytmusic := &fakeRadio{
+		name: "ytmusic", caps: provider.Caps{Search: true, Radio: true},
+		tracks: []provider.Track{hit("yt-1", "YT One"), hit("yt-2", "YT Two"), hit("yt-3", "YT Three"), hit("yt-4", "YT Four")},
+	}
+	spotify := &fakeRadio{
+		name: "spotify", caps: provider.Caps{Search: true, Radio: true},
+		tracks: []provider.Track{hit("sp-1", "Spotify One"), hit("sp-2", "Spotify Two"), hit("sp-3", "Spotify Three")},
+	}
+	f := newFixture(t, ytmusic, spotify)
+	// The shuffle swaps every song with the first: a fixed, non-identity order.
+	f.service.intn = func(int) int { return 0 }
+	seed := f.seedTrack(t, "Seed", "ytmusic", "spotify")
+
+	result, err := f.service.Generate(context.Background(), seed.ID, nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := titles(result.Tracks)
+	share := map[string]int{}
+	for _, title := range got {
+		share[strings.Fields(title)[0]]++
+	}
+	if share["YT"] != 2 || share["Spotify"] != 2 {
+		t.Fatalf("shares = %v, want two each: %v", share, got)
+	}
+	for _, title := range got {
+		if strings.HasSuffix(title, "Three") || strings.HasSuffix(title, "Four") {
+			t.Fatalf("a lesser guess %q was taken over a better one: %v", title, got)
+		}
+	}
+	if strings.Join(got, ",") == "YT One,Spotify One,YT Two,Spotify Two" {
+		t.Fatalf("the station was not shuffled: %v", got)
+	}
+}
+
+// A provider that only suggests songs is not asked for a rendition of the
+// seed: it is told what the seed is - title, artists and ISRC.
+func TestASuggestionOnlyProviderIsToldWhatTheSeedIs(t *testing.T) {
+	ytmusic := &fakeRadio{
+		name: "ytmusic", caps: provider.Caps{Search: true, Radio: true},
+		tracks: []provider.Track{hit("yt-1", "YT One")},
+	}
+	suggests := &fakeRadio{
+		name: "deezer", caps: provider.Caps{Radio: true, RadioFromMetadata: true},
+		tracks: []provider.Track{hit("dz-1", "Deezer One")},
+	}
+	f := newFixture(t, ytmusic, suggests)
+	seed := f.seedTrack(t, "Seed", "ytmusic")
+
+	result, err := f.service.Generate(context.Background(), seed.ID, []string{"ytmusic", "deezer"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Errors) != 0 {
+		t.Fatalf("errors = %+v", result.Errors)
+	}
+	if len(suggests.got) != 1 || suggests.got[0].Title != "Seed" || len(suggests.got[0].Artists) == 0 {
+		t.Fatalf("the suggestion-only provider was asked about %+v", suggests.got)
+	}
+	if len(result.Tracks) != 2 {
+		t.Fatalf("tracks = %v", titles(result.Tracks))
+	}
 }

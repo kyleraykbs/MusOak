@@ -86,7 +86,8 @@ func TestRadioEndpoint(t *testing.T) {
 	}
 	var guest radioResponse
 	c.decode(rec, &guest)
-	if len(guest.Tracks) != 2 || guest.Tracks[0].Title != "Station One" {
+	// A station is shuffled: both songs, in either order.
+	if len(guest.Tracks) != 2 || (guest.Tracks[0].Title != "Station One" && guest.Tracks[1].Title != "Station One") {
 		t.Fatalf("tracks = %+v", guest.Tracks)
 	}
 	if guest.Playlist != nil {
@@ -120,7 +121,8 @@ func TestRadioEndpoint(t *testing.T) {
 	}
 	var detail playlistDetailResponse
 	c.decode(rec, &detail)
-	if len(detail.Items) != 2 || detail.Items[0].Track.Title != "Station One" {
+	// The playlist keeps the station as it was dealt: both songs, shuffled.
+	if len(detail.Items) != 2 || (detail.Items[0].Track.Title != "Station One" && detail.Items[1].Track.Title != "Station One") {
 		t.Fatalf("playlist items = %+v", detail.Items)
 	}
 

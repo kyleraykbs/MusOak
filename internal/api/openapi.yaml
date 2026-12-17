@@ -3028,6 +3028,13 @@ components:
         download:
           type: boolean
           description: False for metadata-only providers such as Spotify.
+        radio:
+          type: boolean
+          description: |
+            The provider can build a station (`POST /api/v1/radio`). Deezer
+            and ListenBrainz do nothing else: they never search or download,
+            and are told the seed's title and artists rather than needing a
+            rendition of it.
 
     Track:
       type: object

@@ -1,9 +1,9 @@
 // Package radio builds a station from a seed track.
 //
-// A radio is a mix, not a list: the caller chooses which providers feed it, and
-// the station interleaves their suggestions so the result reflects that choice
-// instead of whatever answered first. Every suggestion is matched into the
-// canonical library, so the same recording never appears twice.
+// A radio is a mix, not a list: the caller chooses which providers feed it,
+// each gets an even share of the station, and the songs are shuffled together. Every suggestion is
+// matched into the canonical library, so the same recording never appears
+// twice.
 package radio
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 
 	"github.com/google/uuid"
@@ -47,6 +48,8 @@ type Service struct {
 	providers *provider.Registry
 	matcher   *match.Matcher
 	logger    *slog.Logger
+	// intn picks at random; a field so a test can pick the same way twice.
+	intn func(n int) int
 }
 
 // New returns a radio service.
@@ -54,7 +57,7 @@ func New(db Store, providers *provider.Registry, matcher *match.Matcher, logger 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{db: db, providers: providers, matcher: matcher, logger: logger}
+	return &Service{db: db, providers: providers, matcher: matcher, logger: logger, intn: rand.IntN}
 }
 
 // Result is a generated station.
@@ -99,9 +102,22 @@ func (s *Service) Generate(ctx context.Context, seedTrackID uuid.UUID, providers
 	selected := s.selectProviders(providers)
 	result := &Result{Seed: *seed, Providers: selected}
 
-	// Each provider needs its own rendition of the seed to grow a station.
+	// Each provider needs its own rendition of the seed to grow a station -
+	// except one that only suggests songs, which is given what the seed is.
 	seeds := make(map[string]provider.Track, len(selected))
+	described, describedOK := s.describe(ctx, *seed, variants)
 	for _, name := range selected {
+		if p, ok := s.providers.Get(name); ok && p.Capabilities().RadioFromMetadata {
+			if describedOK {
+				seeds[name] = described
+			} else {
+				result.Errors = append(result.Errors, ProviderError{
+					Provider: name,
+					Error:    "the seed track has no artist to ask about",
+				})
+			}
+			continue
+		}
 		variant, ok := seedVariantFor(variants, name)
 		if !ok {
 			result.Errors = append(result.Errors, ProviderError{
@@ -170,10 +186,13 @@ func (s *Service) radioPerProvider(ctx context.Context, names []string, seeds ma
 	return out
 }
 
-// assemble interleaves the providers' suggestions, matches them into canonical
-// tracks and drops the seed itself.
+// assemble builds the station from the providers' suggestions: they take
+// turns, each from the top of its own list (its best guesses first), so every
+// provider has an even share; then the finished station is shuffled, so it
+// is never one provider's song and then the next's in a pattern - "mixed
+// together randomly". Matching puts every suggestion in the canonical
+// library; the seed and repeats are dropped.
 func (s *Service) assemble(ctx context.Context, results []provider.Result, seedTrack uuid.UUID, length int) ([]store.Track, error) {
-	// Round-robin so a station made of two providers alternates between them.
 	queues := make([][]provider.Track, 0, len(results))
 	names := make([]string, 0, len(results))
 	for _, providerResult := range results {
@@ -220,7 +239,47 @@ func (s *Service) assemble(ctx context.Context, results []provider.Result, seedT
 			break
 		}
 	}
+	for i := len(tracks) - 1; i > 0; i-- {
+		j := s.intn(i + 1)
+		tracks[i], tracks[j] = tracks[j], tracks[i]
+	}
 	return tracks, nil
+}
+
+// describe is the seed as a provider that only suggests songs is told about
+// it: a rendition that carries an ISRC if there is one (the strongest way to
+// find the same recording elsewhere), else one that is not a video upload
+// with its "(Official Video)" title, else the library's own title and
+// artists. ok is false when nothing names an artist.
+func (s *Service) describe(ctx context.Context, seed store.Track, variants []store.Variant) (provider.Track, bool) {
+	pick := -1
+	for i, v := range variants {
+		if v.ISRC != "" && len(v.Artists) > 0 {
+			pick = i
+			break
+		}
+	}
+	if pick < 0 {
+		for i, v := range variants {
+			if v.Provider != "youtube" && len(v.Artists) > 0 {
+				pick = i
+				break
+			}
+		}
+	}
+	described := provider.Track{Title: seed.Title, DurationMs: seed.DurationMs}
+	if pick >= 0 {
+		v := variants[pick]
+		described.Title = v.Title
+		described.Artists = v.Artists
+		described.ISRC = v.ISRC
+		described.Album = v.Album
+	} else if artists, err := s.db.TrackArtists(ctx, seed.ID); err == nil {
+		for _, artist := range artists {
+			described.Artists = append(described.Artists, artist.Name)
+		}
+	}
+	return described, len(described.Artists) > 0
 }
 
 // selectProviders keeps the requested order and drops names that cannot

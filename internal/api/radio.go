@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/kyleraykbs/MusOak/internal/provider"
 	"net/http"
 	"strings"
 
@@ -169,10 +170,18 @@ func (s *Server) saveRadio(r *http.Request, userID uuid.UUID, name string, resul
 	return &summary, nil
 }
 
-// providerKnown reports whether name is an enabled provider.
+// providerKnown reports whether name is an enabled provider that searches
+// something: what a search, a platform filter or a collection browse may
+// name. A radio-only source (Deezer, ListenBrainz) is not one.
 func (s *Server) providerKnown(name string) bool {
-	_, ok := s.providers.Get(name)
-	return ok
+	p, ok := s.providers.Get(name)
+	return ok && searches(p)
+}
+
+// searches reports whether a provider searches anything at all.
+func searches(p provider.Provider) bool {
+	caps := p.Capabilities()
+	return caps.Search || caps.SearchAlbums || caps.SearchArtists || caps.Playlists
 }
 
 // noSeedVariantMessage says which providers were asked for: the station could
