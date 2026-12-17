@@ -38,6 +38,7 @@ type savedRoom struct {
 	Controls    Controls `json:"controls"`
 	Mode        Mode     `json:"mode"`
 	AutoSkip    bool     `json:"autoSkip,omitempty"`
+	CrossfadeMs *int64   `json:"crossfadeMs,omitempty"`
 	Password    string   `json:"password,omitempty"`
 	CreatedAtMs int64    `json:"createdAtMs"`
 	Owner       string   `json:"owner,omitempty"`
@@ -123,6 +124,7 @@ func restoredRoom(s savedRoom, nowMs int64) *room {
 		controls:       s.Controls,
 		mode:           s.Mode,
 		autoSkip:       s.AutoSkip,
+		crossfadeMs:    DefaultCrossfadeMs,
 		password:       s.Password,
 		createdAtMs:    s.CreatedAtMs,
 		owner:          s.Owner,
@@ -134,6 +136,9 @@ func restoredRoom(s savedRoom, nowMs int64) *room {
 		lastPlayedAtMs: make(map[string]int64, len(s.LastPlayedAtMs)),
 		idleSinceMs:    nowMs,
 		seq:            s.Seq,
+	}
+	if s.CrossfadeMs != nil {
+		r.crossfadeMs = *s.CrossfadeMs
 	}
 	for _, saved := range s.Members {
 		member := saved.Member
@@ -192,7 +197,8 @@ func (m *Manager) savedLocked(nowMs int64) savedRooms {
 		s := savedRoom{
 			ID: r.id, Name: r.name, Host: r.host, Controls: r.controls, Mode: r.mode,
 			AutoSkip: r.autoSkip, Password: r.password, CreatedAtMs: r.createdAtMs,
-			Owner: r.owner, OwnerName: r.ownerName,
+			CrossfadeMs: &r.crossfadeMs,
+			Owner:       r.owner, OwnerName: r.ownerName,
 			Order:          append([]string(nil), r.order...),
 			Queues:         make(map[string][]QueueItem, len(r.queues)),
 			Master:         append([]QueueItem(nil), r.master...),

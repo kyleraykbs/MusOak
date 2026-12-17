@@ -493,7 +493,8 @@ func writeRoomError(w http.ResponseWriter, err error) {
 	case errors.Is(err, rooms.ErrInvalidVote), errors.Is(err, rooms.ErrInvalidOrder),
 		errors.Is(err, rooms.ErrInvalidSeek), errors.Is(err, rooms.ErrInvalidControl),
 		errors.Is(err, rooms.ErrInvalidMode), errors.Is(err, rooms.ErrInvalidPlace),
-		errors.Is(err, rooms.ErrInvalidKeep), errors.Is(err, rooms.ErrKickSelf):
+		errors.Is(err, rooms.ErrInvalidKeep), errors.Is(err, rooms.ErrKickSelf),
+		errors.Is(err, rooms.ErrInvalidFade):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

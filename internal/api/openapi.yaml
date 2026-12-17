@@ -2830,6 +2830,7 @@ paths:
                 controls: { type: string, enum: [host, everyone] }
                 autoSkip: { type: boolean }
                 mode: { $ref: "#/components/schemas/RoomMode" }
+                crossfadeMs: { type: integer, format: int64, minimum: 0, maximum: 12000 }
       responses:
         "200": { $ref: "#/components/responses/RoomState" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3746,6 +3747,17 @@ components:
         autoSkip:
           type: boolean
           description: Whether votes cast from members' saved ratings may skip a song. The host's to set.
+        crossfadeMs:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 12000
+          description: |
+            How long the songs overlap: the next song starts this long before
+            the one playing ends (when there is a next song, and the one
+            playing is at least four times as long), and every listener fades
+            one into the other over it. 0 is a cut; 6000 for a new room. The
+            host's to set.
         hasPassword:
           type: boolean
           description: Whether joining requires a password.

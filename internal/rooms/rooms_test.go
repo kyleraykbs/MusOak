@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,6 +62,9 @@ func newFixture(t *testing.T, mutate func(*config.Config)) *fixture {
 	logger := slog.New(slog.DiscardHandler)
 	manager := NewManager(cfg, db, logger)
 	manager.grace = 10 * time.Millisecond
+	// The room's clock is what most of these are about; the crossfade's own
+	// tests turn it back on.
+	manager.crossfadeDefault = 0
 	clock := newManualClock()
 	manager.SetClock(clock)
 
@@ -2219,5 +2222,52 @@ func TestTheRoomRunsToTheFilesOwnLength(t *testing.T) {
 	f.play(289*time.Second + 500*time.Millisecond)
 	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != again.ID {
 		t.Fatalf("at the file's end the room is on %+v, want the next song", snap.Current)
+	}
+}
+
+// A room fades one song into the next: the next starts its crossfade before
+// the one playing ends, so every device and the bot overlap the two. The last
+// song plays to its end, and a song too short to give up that much does too.
+func TestARoomStartsTheNextSongACrossfadeEarly(t *testing.T) {
+	f := newFixture(t, nil)
+	f.m.crossfadeDefault = DefaultCrossfadeMs
+	room := f.create("lounge", ControlsEveryone, "", guest("kyle"))
+	if room.CrossfadeMs != DefaultCrossfadeMs {
+		t.Fatalf("a new room crossfades %dms, want %d", room.CrossfadeMs, DefaultCrossfadeMs)
+	}
+	f.attach("kyle")
+	first, second, short := f.track("first", 200_000), f.track("second", 200_000), f.track("short", 20_000)
+	f.enqueue(room.ID, "kyle", first.ID, second.ID, short.ID)
+	f.advance(time.Second)
+	f.play(192 * time.Second) // 193s in: seven seconds left
+	if snap := f.get(room.ID); snap.Current.Item.TrackID != first.ID {
+		t.Fatal("the first song gave way with seven seconds left")
+	}
+	f.play(2 * time.Second)
+	if snap := f.get(room.ID); snap.Current.Item.TrackID != second.ID {
+		t.Fatalf("six seconds from its end the room is still on %+v, want the next song fading in", snap.Current.Item)
+	}
+	// The next is too short to fade six seconds out of: it plays to its end.
+	f.play(194 * time.Second)
+	f.play(14 * time.Second)
+	if snap := f.get(room.ID); snap.Current.Item.TrackID != short.ID {
+		t.Fatalf("expected the short song on, got %+v", snap.Current.Item)
+	}
+	f.play(4 * time.Second) // 19s into a 20s song
+	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != short.ID {
+		t.Fatal("the last, short song was cut short")
+	}
+
+	// The host sets it, within reason.
+	zero := int64(0)
+	if _, err := f.m.UpdateSettings(room.ID, "kyle", Settings{CrossfadeMs: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	if f.get(room.ID).CrossfadeMs != 0 {
+		t.Fatal("the crossfade was not turned off")
+	}
+	tooLong := MaxCrossfadeMs + 1
+	if _, err := f.m.UpdateSettings(room.ID, "kyle", Settings{CrossfadeMs: &tooLong}); !errors.Is(err, ErrInvalidFade) {
+		t.Fatalf("a crossfade past the most = %v, want refused", err)
 	}
 }
