@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -2269,5 +2270,21 @@ func TestARoomStartsTheNextSongACrossfadeEarly(t *testing.T) {
 	tooLong := MaxCrossfadeMs + 1
 	if _, err := f.m.UpdateSettings(room.ID, "kyle", Settings{CrossfadeMs: &tooLong}); !errors.Is(err, ErrInvalidFade) {
 		t.Fatalf("a crossfade past the most = %v, want refused", err)
+	}
+}
+
+// A manager told to stop persisting writes nothing when it closes: a one-off
+// maintenance pass must not put its stale rooms over the live server's.
+func TestAManagerThatStoppedPersistingWritesNothing(t *testing.T) {
+	f := newFixture(t, nil)
+	path := filepath.Join(t.TempDir(), "rooms.json")
+	if err := f.m.PersistTo(path); err != nil {
+		t.Fatal(err)
+	}
+	f.create("live", ControlsEveryone, "", guest("kyle"))
+	f.m.StopPersisting()
+	f.m.Close()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the rooms file was written after persisting stopped: %v", err)
 	}
 }

@@ -111,6 +111,14 @@ func (m *Manager) PersistTo(path string) error {
 	return nil
 }
 
+// StopPersisting forgets the file PersistTo named: nothing is saved there
+// again by this manager, on its clock or when it closes.
+func (m *Manager) StopPersisting() {
+	m.mu.Lock()
+	defer m.unlock()
+	m.savePath = ""
+}
+
 // restoredRoom rebuilds one room. Nobody is connected yet, so everybody is
 // away until their socket opens; somebody who was already away keeps the time
 // they went, so the policies that wait on it are not given a fresh start. The

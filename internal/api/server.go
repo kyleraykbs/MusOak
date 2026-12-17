@@ -197,6 +197,22 @@ func (a importArtwork) StoreImportedArtwork(trackID uuid.UUID, contentType strin
 // under: stable and unique per track, as uploadSource is per upload.
 func localArtworkSource(id uuid.UUID) string { return "local:" + id.String() }
 
+// Maintenance turns a server built for a one-off pass (-trim-media) into one
+// that does only that pass, beside the server that is serving: the background
+// sweeps and prefetch stop, the room clock stops, and above all this process
+// never writes rooms.json, which belongs to the live server - a second writer
+// would put the rooms this one read at startup back over the live ones once a
+// minute.
+func (s *Server) Maintenance() {
+	if s.stop != nil {
+		s.stop()
+	}
+	if s.rooms != nil {
+		s.rooms.StopPersisting()
+		s.rooms.Close()
+	}
+}
+
 // Close releases the server's resources.
 func (s *Server) Close() error {
 	if s.stop != nil {

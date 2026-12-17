@@ -40,10 +40,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// A library fetched before the transcode cut trailing silence still has it,
+	// A library fetched before the transcode cut silence still has it,
 	// and a room plays to the end of the file. This is the one-off pass that
 	// brings the files that are already here up to what a download gets now.
 	if *trimMedia {
+		// This process is the pass and nothing else: the server that is
+		// serving owns the rooms file and the background sweeps.
+		server.Maintenance()
 		trimmed, total, err := server.TrimMedia(ctx, func(done, total int) {
 			if done%50 == 0 || done == total {
 				logger.Info("trimming media", "done", done, "of", total)
