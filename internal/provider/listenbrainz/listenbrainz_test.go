@@ -136,3 +136,32 @@ func TestTheBrowserCheckIsNamed(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A station from the artist's mix says so, for the listener to be told.
+func TestAnArtistMixSaysSo(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"recording_mbid": "r-hit", "recording_name": "Hit", "artist_name": "Band"}]`))
+	}))
+	defer api.Close()
+	labs := fakeLabs(t, func(r *http.Request) (string, bool) {
+		switch r.URL.Path {
+		case "/acr-lookup/json":
+			if r.URL.Query().Get("recording_name") == "Hit" {
+				return `[{"artist_mbids": ["a-band"], "recording_mbid": "r-hit"}]`, true
+			}
+			return `[]`, true
+		case "/recording-search/json":
+			return `[{"recording_name": "Hit", "artist_credit_name": "Band"}]`, true
+		case "/similar-artists/json":
+			return `[]`, true
+		}
+		return "", false
+	})
+	_, note, err := NewAt(api.URL, labs.URL, "", nil).RadioWithNote(context.Background(), provider.Track{Title: "mud", Artists: []string{"Band"}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note == nil || note.Kind != "artist" || !strings.Contains(note.Message, "mud") {
+		t.Fatalf("note = %+v", note)
+	}
+}

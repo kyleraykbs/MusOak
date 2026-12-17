@@ -68,6 +68,16 @@ type Result struct {
 	// Errors reports per-provider failures; a provider that failed simply did
 	// not contribute.
 	Errors []ProviderError
+	// Notes is what providers said about how they built their part of the
+	// station (a song radio that fell back to the artist).
+	Notes []ProviderNote
+}
+
+// ProviderNote is one provider's word on its part of a station.
+type ProviderNote struct {
+	Provider string
+	Kind     string
+	Message  string
 }
 
 // ProviderError is one provider's failure while building a radio.
@@ -154,6 +164,11 @@ func (s *Service) Generate(ctx context.Context, seedTrackID uuid.UUID, providers
 			result.Errors = append(result.Errors, ProviderError{
 				Provider: providerResult.Provider,
 				Error:    providerResult.Err.Error(),
+			})
+		}
+		if note := providerResult.Note; note != nil && providerResult.Err == nil && len(providerResult.Tracks) > 0 {
+			result.Notes = append(result.Notes, ProviderNote{
+				Provider: providerResult.Provider, Kind: note.Kind, Message: note.Message,
 			})
 		}
 	}

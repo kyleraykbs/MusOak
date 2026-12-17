@@ -220,6 +220,22 @@ type Result struct {
 	Provider string
 	Tracks   []Track
 	Err      error
+	// Note is what a radio source says about how it built its station, when
+	// that is worth telling the listener (see RadioNoter); empty otherwise.
+	Note *RadioNote
+}
+
+// RadioNote is a radio source saying how its station differs from what was
+// asked: Kind "artist" is a song radio that fell back to the seed's artist
+// because it did not know the song.
+type RadioNote struct {
+	Kind    string
+	Message string
+}
+
+// RadioNoter is a RadioProvider that can say how it built its station.
+type RadioNoter interface {
+	RadioWithNote(ctx context.Context, seed Track, limit int) ([]Track, *RadioNote, error)
 }
 
 // AlbumResult is one provider's contribution to an album search.
@@ -644,11 +660,20 @@ func (r *Registry) Radio(ctx context.Context, names []string, seed Track, limit 
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, r.timeout)
 			defer cancel()
-			tracks, err := radio.Radio(cctx, seed, limit)
+			var (
+				tracks []Track
+				note   *RadioNote
+				err    error
+			)
+			if noter, ok := p.(RadioNoter); ok {
+				tracks, note, err = noter.RadioWithNote(cctx, seed, limit)
+			} else {
+				tracks, err = radio.Radio(cctx, seed, limit)
+			}
 			if err != nil {
 				r.logger.Warn("provider radio failed", "provider", p.Name(), "seed", seed.ProviderTrackID, "error", err)
 			}
-			results[i] = Result{Provider: p.Name(), Tracks: tracks, Err: err}
+			results[i] = Result{Provider: p.Name(), Tracks: tracks, Err: err, Note: note}
 		}(i, p, radio)
 	}
 	wg.Wait()

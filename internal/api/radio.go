@@ -28,8 +28,11 @@ type radioResponse struct {
 	Seed           trackResponse     `json:"seed"`
 	Providers      []string          `json:"providers"`
 	ProviderErrors []providerProblem `json:"providerErrors,omitempty"`
-	Tracks         []trackResponse   `json:"tracks"`
-	Playlist       *playlistResponse `json:"playlist,omitempty"`
+	// ProviderNotes is what a source said about its part of the station:
+	// kind "artist" is a song radio that fell back to the seed's artist.
+	ProviderNotes []providerNote    `json:"providerNotes,omitempty"`
+	Tracks        []trackResponse   `json:"tracks"`
+	Playlist      *playlistResponse `json:"playlist,omitempty"`
 }
 
 // handleRadio starts a station from a seed track, optionally saving it as a
@@ -120,6 +123,11 @@ func (s *Server) handleRadio(w http.ResponseWriter, r *http.Request) {
 	}
 	refs := append([]*trackResponse{&response.Seed}, trackRefs(response.Tracks)...)
 	s.withPlays(r.Context(), s.currentUser(r), refs)
+	for _, note := range result.Notes {
+		response.ProviderNotes = append(response.ProviderNotes, providerNote{
+			Provider: note.Provider, Kind: note.Kind, Message: note.Message,
+		})
+	}
 	for _, problem := range result.Errors {
 		response.ProviderErrors = append(response.ProviderErrors, providerProblem{
 			Provider: problem.Provider,
@@ -137,6 +145,13 @@ func (s *Server) handleRadio(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+// providerNote is one source's word on its part of a station.
+type providerNote struct {
+	Provider string `json:"provider"`
+	Kind     string `json:"kind"`
+	Message  string `json:"message"`
 }
 
 // saveRadio stores a generated station as a playlist.

@@ -115,6 +115,13 @@ type popularRecording struct {
 
 // Radio implements provider.RadioProvider.
 func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([]provider.Track, error) {
+	tracks, _, err := p.RadioWithNote(ctx, seed, limit)
+	return tracks, err
+}
+
+// RadioWithNote implements provider.RadioNoter: a station built from the
+// seed's artist rather than the song itself says so.
+func (p *Provider) RadioWithNote(ctx context.Context, seed provider.Track, limit int) ([]provider.Track, *provider.RadioNote, error) {
 	if limit <= 0 {
 		limit = 25
 	}
@@ -126,11 +133,11 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 		artist = seed.Artists[0]
 	}
 	if artist == "" {
-		return nil, errors.New("listenbrainz radio: the seed has no artist")
+		return nil, nil, errors.New("listenbrainz radio: the seed has no artist")
 	}
 	seedArtist, seedRecording, err := p.lookup(ctx, artist, seed.Title)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var out []provider.Track
@@ -152,7 +159,7 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 			out = append(out, toTrack(rec))
 		}
 		if len(out) >= limit/2 {
-			return out, nil
+			return out, nil, nil
 		}
 	}
 
@@ -194,9 +201,17 @@ func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("ListenBrainz has no listening data around %s yet", artist)
+		return nil, nil, fmt.Errorf("ListenBrainz has no listening data around %s yet", artist)
 	}
-	return out, nil
+	// Some or all of the station is the artist's mix, not the song's.
+	songKnown := seedRecording != ""
+	note := &provider.RadioNote{Kind: "artist"}
+	if songKnown {
+		note.Message = fmt.Sprintf("ListenBrainz knew too little about “%s”, so its picks lean on %s and similar artists.", seed.Title, artist)
+	} else {
+		note.Message = fmt.Sprintf("ListenBrainz doesn't know “%s”, so its picks are from %s and similar artists.", seed.Title, artist)
+	}
+	return out, note, nil
 }
 
 // lookup finds the seed on ListenBrainz: its first artist's MBID, and the

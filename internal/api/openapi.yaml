@@ -3253,6 +3253,19 @@ components:
         tracks:
           type: array
           items: { $ref: "#/components/schemas/Track" }
+        providerNotes:
+          type: array
+          description: |
+            What a source said about its part of the station. Kind `artist`:
+            a song radio that did not know the seed, or knew too little about
+            it, and drew on the seed's artist and similar artists instead.
+          items:
+            type: object
+            required: [provider, kind, message]
+            properties:
+              provider: { type: string }
+              kind: { type: string, enum: [artist] }
+              message: { type: string }
         providerErrors:
           type: array
           description: Providers that could not contribute, and why.
