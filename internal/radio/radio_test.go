@@ -408,7 +408,8 @@ func (f fakeRanker) Rank(_ context.Context, _ provider.Track, candidates []provi
 }
 
 // A station from the seed's artist is asked for twice as many songs, ranked
-// against the seed, and only the closest half kept; it is named as such.
+// against the seed, and only the closest as many as wanted kept; it is named
+// as such.
 func TestAStationFromTheArtistKeepsTheClosestHalf(t *testing.T) {
 	ytmusic := &fakeRadio{
 		name: "ytmusic", caps: provider.Caps{Search: true, Radio: true},
@@ -422,7 +423,7 @@ func TestAStationFromTheArtistKeepsTheClosestHalf(t *testing.T) {
 	f.service.SetRanker(fakeRanker{scores: map[string]float64{"Far": 0.1, "Close": 0.6, "Closest": 0.9}})
 	seed := f.seedTrack(t, "Seed", "ytmusic")
 
-	result, err := f.service.Generate(context.Background(), seed.ID, []string{"ytmusic", "deezer"}, 4)
+	result, err := f.service.Generate(context.Background(), seed.ID, []string{"deezer"}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

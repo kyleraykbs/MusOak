@@ -288,12 +288,15 @@ func (s *Service) assemble(ctx context.Context, results []provider.Result, seedT
 
 // keepTheClosest trims each part of a station that was built from the seed's
 // artist - a provider that always does (Deezer), or one that fell back to it
-// (ListenBrainz not knowing the song) - to the half most like the seed: ranked
+// (ListenBrainz not knowing the song) - to the songs most like the seed: ranked
 // by the ranker when there is one, best first, songs it cannot place after
 // the ones it can, in the source's own order. Those providers are named in
 // the result, for a mix to give them fewer turns.
 func (s *Service) keepTheClosest(ctx context.Context, results []provider.Result, seed provider.Track, length int, result *Result) {
-	keep := (length + 1) / 2
+	// Asked for twice the songs; the closest as many as the station wanted
+	// are kept. How much of a mix they make is the listener's to set (the
+	// web's sliders), not a halving here.
+	keep := length
 	for i := range results {
 		r := &results[i]
 		if r.Err != nil || len(r.Tracks) == 0 {
