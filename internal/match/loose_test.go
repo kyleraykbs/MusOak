@@ -418,3 +418,35 @@ func TestAnArtistNamedInAVideoTitleCounts(t *testing.T) {
 		t.Fatalf("the upload of the recording scored %.2f, another choir %.2f, the instrumental %.2f", up, other, instr)
 	}
 }
+
+// A song a radio suggested with no length, whose only rendition is already
+// another copy of the same song here - same title, same artist - is joined to
+// it and plays, rather than offered and skipped ("Sucker" by Marcus King).
+func TestResolveJoinsASongToItsOtherCopy(t *testing.T) {
+	lb := &fakeProvider{name: "listenbrainz", caps: provider.Caps{Radio: true}}
+	hit := ytHit("Sucker", "Marcus King", "Sucker", 245_000)
+	yt := &fakeProvider{name: "ytmusic", caps: provider.Caps{Search: true, Download: true}, hits: []provider.Track{hit}}
+	m, db := newTestMatcher(t, yt, lb)
+	ctx := context.Background()
+	other, _, err := m.Attach(ctx, "ytmusic", hit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	track, _, err := m.Attach(ctx, "listenbrainz", provider.Track{
+		ProviderTrackID: "rec-sucker", Title: "Sucker", Artists: []string{"Marcus King"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if track.ID == other.ID {
+		t.Skip("matched on the way in")
+	}
+	result, err := m.ResolveDetail(ctx, track.ID)
+	if err != nil {
+		t.Fatalf("resolve: %v (suggestion %+v)", err, result.Suggestion)
+	}
+	variants, _ := db.VariantsForTrack(ctx, track.ID)
+	if !hasDownloadable(variants) {
+		t.Fatalf("the radio's copy has no playable source after resolving: %+v", variants)
+	}
+}

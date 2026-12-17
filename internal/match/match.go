@@ -1169,6 +1169,24 @@ func (m *Matcher) pickLoose(ctx context.Context, trackID uuid.UUID, track *store
 			break
 		}
 		existing, err := m.db.VariantByProviderTrack(ctx, best.provider.Name(), best.track.ProviderTrackID)
+		if err == nil && existing.TrackID != trackID && m.sameSong(ctx, track, want, existing.TrackID) {
+			// The rendition is another copy of this very song - same title at
+			// its core, same first artist - which a radio's suggestion with no
+			// length could not be matched to when it came in. Joined, the copy
+			// being resolved has the other's sources, as the strict pass does
+			// with a duplicate.
+			if err := m.db.MergeTracks(ctx, trackID, existing.TrackID); err != nil {
+				m.logger.Warn("match: could not join a duplicate song", "track", trackID, "other", existing.TrackID, "error", err)
+			} else {
+				m.logger.Info("joined a song to its other copy here", "kept", trackID, "dropped", existing.TrackID,
+					"title", track.Title, "provider", best.provider.Name())
+				variants, err := m.db.VariantsForTrack(ctx, trackID)
+				if err != nil {
+					return ResolveResult{}, false, err
+				}
+				return ResolveResult{Variants: variants}, true, nil
+			}
+		}
 		if err == nil && existing.TrackID != trackID {
 			if *suggestion == nil {
 				*suggestion = &Suggestion{Provider: best.provider.Name(), Track: best.track, VariantID: existing.ID}
@@ -1199,6 +1217,35 @@ func (m *Matcher) pickLoose(ctx context.Context, trackID uuid.UUID, track *store
 	}
 	return ResolveResult{}, false, nil
 }
+
+// sameSong reports whether another track here is the same song as this one by
+// what can be read off both for certain: the same core title and the same
+// first artist, both normalised, and - when both lengths are known - lengths
+// within a few seconds, so a single version and the album cut stay two.
+func (m *Matcher) sameSong(ctx context.Context, track *store.Track, want Candidate, otherID uuid.UUID) bool {
+	other, err := m.db.Track(ctx, otherID)
+	if err != nil || len(want.Artists) == 0 {
+		return false
+	}
+	if track.DurationMs > 0 && other.DurationMs > 0 {
+		gap := track.DurationMs - other.DurationMs
+		if gap < -sameSongSlackMs || gap > sameSongSlackMs {
+			return false
+		}
+	}
+	core := CoreTitle(track.Title)
+	if core == "" || core != CoreTitle(other.Title) {
+		return false
+	}
+	artists, err := m.db.TrackArtists(ctx, otherID)
+	if err != nil || len(artists) == 0 {
+		return false
+	}
+	return NormalizeArtist(artists[0].Name) == NormalizeArtist(want.Artists[0])
+}
+
+// sameSongSlackMs is how far apart two copies of one song's lengths may be.
+const sameSongSlackMs = 5000
 
 // withoutHit is the pool with one hit taken out.
 func withoutHit(pool []hitFrom, gone *hitFrom) []hitFrom {
