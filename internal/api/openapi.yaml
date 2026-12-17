@@ -2831,6 +2831,7 @@ paths:
                 autoSkip: { type: boolean }
                 mode: { $ref: "#/components/schemas/RoomMode" }
                 crossfadeMs: { type: integer, format: int64, minimum: 0, maximum: 12000 }
+                fadeOutMs: { type: integer, format: int64, minimum: 0, maximum: 12000 }
       responses:
         "200": { $ref: "#/components/responses/RoomState" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3773,11 +3774,18 @@ components:
           minimum: 0
           maximum: 12000
           description: |
-            How long the next song fades in over. The song playing fades out
-            over the last half of that, and the next song starts as its
-            fade-out begins: half this long before the end (when there is a
-            next song, and the one playing is at least four times as long).
-            0 is a cut; 5000 for a new room. The host's to set.
+            How long the next song fades in over: 0 is no fade-in; 5000 for a
+            new room. The host's to set.
+        fadeOutMs:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 12000
+          description: |
+            How long the song playing fades out over, at its end, and so how
+            long before its end the next song starts (when there is a next
+            song, and the one playing is at least four times as long). 0 is a
+            cut; 2500 for a new room. The host's to set.
         hasPassword:
           type: boolean
           description: Whether joining requires a password.

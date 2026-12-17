@@ -32,16 +32,18 @@ var (
 	ErrInvalidMode    = errors.New("mode must be \"speaker\", \"remote\" or \"hybrid\"")
 	ErrInvalidPlace   = errors.New("place must be \"here\" or \"remote\"")
 	ErrInvalidKeep    = errors.New("keep must be \"always\", \"leave\" or \"brief\"")
-	ErrInvalidFade    = errors.New("crossfadeMs must be between 0 and 12000")
+	ErrInvalidFade    = errors.New("crossfadeMs and fadeOutMs must be between 0 and 12000")
 )
 
-// A room's crossfade is how long the next song fades in over. The song
-// playing fades out over half of it - its last few seconds, so its ending is
-// heard - and that is how early the next song starts: 5s is the last 2.5s of
-// one song under the first 5s of the next. Zero is a cut. The room's own
-// setting, so everybody in it fades together.
+// A room's two fades: crossfadeMs is how long the next song fades in over,
+// fadeOutMs how long the song playing fades out over - its last seconds, so
+// its ending is heard - and that is how early the next song starts. The
+// defaults are the last 2.5s of one song under the first 5s of the next. Zero
+// is a cut, either way. The room's own settings, so everybody in it fades
+// together.
 const (
 	DefaultCrossfadeMs int64 = 5000
+	DefaultFadeOutMs   int64 = 2500
 	MaxCrossfadeMs     int64 = 12000
 )
 
@@ -213,6 +215,9 @@ type room struct {
 	// crossfadeMs is how long before a song's end the next one starts, for the
 	// two to be faded into each other (see DefaultCrossfadeMs).
 	crossfadeMs int64
+	// fadeOutMs is how long the song playing fades out over, and how long
+	// before its end the next one starts.
+	fadeOutMs   int64
 	password    string // join password, empty for none; never leaves the manager
 	createdAtMs int64
 	// owner is who the room belongs to, in a form that outlives a session: the
@@ -287,6 +292,7 @@ type Snapshot struct {
 	Mode        Mode                   `json:"mode"`
 	AutoSkip    bool                   `json:"autoSkip"`
 	CrossfadeMs int64                  `json:"crossfadeMs"`
+	FadeOutMs   int64                  `json:"fadeOutMs"`
 	CreatedAtMs int64                  `json:"createdAtMs"`
 	Members     []Member               `json:"members"`
 	MemberCount int                    `json:"memberCount"`
@@ -373,6 +379,7 @@ type Manager struct {
 	// crossfadeDefault is the crossfade a new room starts with. A field so
 	// tests about the room's clock can start rooms without one.
 	crossfadeDefault int64
+	fadeOutDefault   int64
 
 	logger *slog.Logger
 	bus    *Bus
@@ -459,6 +466,7 @@ func NewManager(cfg *config.Config, st Store, logger *slog.Logger) *Manager {
 		nobodyHereAfter: nobodyHereAfter,
 
 		crossfadeDefault: DefaultCrossfadeMs,
+		fadeOutDefault:   DefaultFadeOutMs,
 	}
 }
 
@@ -836,13 +844,13 @@ func (m *Manager) dropWaitingLocked(room *room, memberID string) {
 // its end (a fade over most of a short song is not a fade, it is two songs at
 // once).
 func (m *Manager) overlapLocked(room *room) int64 {
-	if room.crossfadeMs <= 0 || len(room.master) == 0 || room.current == nil {
+	if room.fadeOutMs <= 0 || len(room.master) == 0 || room.current == nil {
 		return 0
 	}
-	if room.current.durationMs < 4*room.crossfadeMs {
+	if room.current.durationMs < 4*room.fadeOutMs {
 		return 0
 	}
-	return room.crossfadeMs / 2
+	return room.fadeOutMs
 }
 
 // touchedLocked puts a room's idle clock back because a member did something in
@@ -960,6 +968,7 @@ func (m *Manager) CreateRoom(options CreateOptions, host Member) (*Snapshot, err
 		ownerName:      host.Name,
 		controls:       controls,
 		crossfadeMs:    m.crossfadeDefault,
+		fadeOutMs:      m.fadeOutDefault,
 		password:       password,
 		createdAtMs:    m.nowMsLocked(),
 		members:        map[string]*Member{host.ID: &host},
@@ -2125,6 +2134,7 @@ type Settings struct {
 	AutoSkip    *bool     `json:"autoSkip,omitempty"`
 	Mode        *Mode     `json:"mode,omitempty"`
 	CrossfadeMs *int64    `json:"crossfadeMs,omitempty"`
+	FadeOutMs   *int64    `json:"fadeOutMs,omitempty"`
 }
 
 // UpdateSettings changes who may drive the room and whether saved ratings may
@@ -2138,6 +2148,9 @@ func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*S
 		return nil, ErrInvalidMode
 	}
 	if settings.CrossfadeMs != nil && (*settings.CrossfadeMs < 0 || *settings.CrossfadeMs > MaxCrossfadeMs) {
+		return nil, ErrInvalidFade
+	}
+	if settings.FadeOutMs != nil && (*settings.FadeOutMs < 0 || *settings.FadeOutMs > MaxCrossfadeMs) {
 		return nil, ErrInvalidFade
 	}
 	m.mu.Lock()
@@ -2172,11 +2185,16 @@ func (m *Manager) UpdateSettings(roomID, memberID string, settings Settings) (*S
 		room.crossfadeMs = *settings.CrossfadeMs
 		changed = true
 	}
+	if settings.FadeOutMs != nil && *settings.FadeOutMs != room.fadeOutMs {
+		room.fadeOutMs = *settings.FadeOutMs
+		changed = true
+	}
 	if changed {
 		m.logger.Info("room settings changed", "room", room.id, "by", memberID,
-			"controls", room.controls, "auto_skip", room.autoSkip, "mode", room.mode, "crossfade_ms", room.crossfadeMs)
+			"controls", room.controls, "auto_skip", room.autoSkip, "mode", room.mode, "crossfade_ms", room.crossfadeMs, "fade_out_ms", room.fadeOutMs)
 		m.publishLocked(room, EventRoomUpdated, map[string]any{
 			"controls": room.controls, "autoSkip": room.autoSkip, "mode": room.mode, "crossfadeMs": room.crossfadeMs,
+			"fadeOutMs": room.fadeOutMs,
 		})
 	}
 	if modeChanged && room.mode != ModeHybrid {
@@ -2399,6 +2417,7 @@ func (m *Manager) snapshotLocked(room *room) *Snapshot {
 		Mode:        room.mode,
 		AutoSkip:    room.autoSkip,
 		CrossfadeMs: room.crossfadeMs,
+		FadeOutMs:   room.fadeOutMs,
 		CreatedAtMs: room.createdAtMs,
 		Members:     make([]Member, 0, len(room.order)),
 		MemberCount: len(room.members),

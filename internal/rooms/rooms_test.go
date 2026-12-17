@@ -66,6 +66,7 @@ func newFixture(t *testing.T, mutate func(*config.Config)) *fixture {
 	// The room's clock is what most of these are about; the crossfade's own
 	// tests turn it back on.
 	manager.crossfadeDefault = 0
+	manager.fadeOutDefault = 0
 	clock := newManualClock()
 	manager.SetClock(clock)
 
@@ -2232,10 +2233,10 @@ func TestTheRoomRunsToTheFilesOwnLength(t *testing.T) {
 // give up that much does too.
 func TestARoomStartsTheNextSongACrossfadeEarly(t *testing.T) {
 	f := newFixture(t, nil)
-	f.m.crossfadeDefault = DefaultCrossfadeMs
+	f.m.crossfadeDefault, f.m.fadeOutDefault = DefaultCrossfadeMs, DefaultFadeOutMs
 	room := f.create("lounge", ControlsEveryone, "", guest("kyle"))
-	if room.CrossfadeMs != DefaultCrossfadeMs || DefaultCrossfadeMs != 5000 {
-		t.Fatalf("a new room crossfades %dms, want 5000", room.CrossfadeMs)
+	if room.CrossfadeMs != 5000 || room.FadeOutMs != 2500 {
+		t.Fatalf("a new room fades %d in and %d out, want 5000 and 2500", room.CrossfadeMs, room.FadeOutMs)
 	}
 	f.attach("kyle")
 	first, second, short := f.track("first", 200_000), f.track("second", 200_000), f.track("short", 19_000)
@@ -2271,6 +2272,11 @@ func TestARoomStartsTheNextSongACrossfadeEarly(t *testing.T) {
 	tooLong := MaxCrossfadeMs + 1
 	if _, err := f.m.UpdateSettings(room.ID, "kyle", Settings{CrossfadeMs: &tooLong}); !errors.Is(err, ErrInvalidFade) {
 		t.Fatalf("a crossfade past the most = %v, want refused", err)
+	}
+	// The fade-out is its own setting, and is how early the next song starts.
+	out := int64(4000)
+	if _, err := f.m.UpdateSettings(room.ID, "kyle", Settings{FadeOutMs: &out}); err != nil || f.get(room.ID).FadeOutMs != 4000 {
+		t.Fatalf("setting the fade-out: %v", err)
 	}
 }
 

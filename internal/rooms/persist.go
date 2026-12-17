@@ -39,6 +39,7 @@ type savedRoom struct {
 	Mode        Mode     `json:"mode"`
 	AutoSkip    bool     `json:"autoSkip,omitempty"`
 	CrossfadeMs *int64   `json:"crossfadeMs,omitempty"`
+	FadeOutMs   *int64   `json:"fadeOutMs,omitempty"`
 	Password    string   `json:"password,omitempty"`
 	CreatedAtMs int64    `json:"createdAtMs"`
 	Owner       string   `json:"owner,omitempty"`
@@ -133,6 +134,7 @@ func restoredRoom(s savedRoom, nowMs int64) *room {
 		mode:           s.Mode,
 		autoSkip:       s.AutoSkip,
 		crossfadeMs:    DefaultCrossfadeMs,
+		fadeOutMs:      DefaultFadeOutMs,
 		password:       s.Password,
 		createdAtMs:    s.CreatedAtMs,
 		owner:          s.Owner,
@@ -147,6 +149,12 @@ func restoredRoom(s savedRoom, nowMs int64) *room {
 	}
 	if s.CrossfadeMs != nil {
 		r.crossfadeMs = *s.CrossfadeMs
+		// A room saved before the fade-out was its own setting faded out
+		// over half its crossfade.
+		r.fadeOutMs = *s.CrossfadeMs / 2
+	}
+	if s.FadeOutMs != nil {
+		r.fadeOutMs = *s.FadeOutMs
 	}
 	for _, saved := range s.Members {
 		member := saved.Member
@@ -206,6 +214,7 @@ func (m *Manager) savedLocked(nowMs int64) savedRooms {
 			ID: r.id, Name: r.name, Host: r.host, Controls: r.controls, Mode: r.mode,
 			AutoSkip: r.autoSkip, Password: r.password, CreatedAtMs: r.createdAtMs,
 			CrossfadeMs: &r.crossfadeMs,
+			FadeOutMs:   &r.fadeOutMs,
 			Owner:       r.owner, OwnerName: r.ownerName,
 			Order:          append([]string(nil), r.order...),
 			Queues:         make(map[string][]QueueItem, len(r.queues)),
