@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -2107,5 +2108,86 @@ func TestTheHostCanEndTheRoom(t *testing.T) {
 	}
 	if ev := waitEvent(t, events, EventRoomClosed); ev.Data == nil {
 		t.Fatal("the room_closed event carries no reason")
+	}
+}
+
+// A restart is not the end of a room: the manager that closes saves its rooms,
+// and the one that starts brings them back - same id, members, queues and the
+// song on where it was - with everybody away until they reconnect.
+func TestRoomsSurviveARestart(t *testing.T) {
+	f := newFixture(t, nil)
+	path := filepath.Join(t.TempDir(), "rooms.json")
+	if err := f.m.PersistTo(path); err != nil {
+		t.Fatal(err)
+	}
+	room, err := f.m.CreateRoom(CreateOptions{Name: "meow", Mode: ModeHybrid, Password: "pw"}, guest("kyle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Join(room.ID, guest("lain"), "pw", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.attach("kyle")
+	f.attach("lain")
+	on, next := f.track("on", 300_000), f.track("next", 200_000)
+	f.enqueue(room.ID, "lain", on.ID, next.ID)
+	f.play(90 * time.Second)
+	before := f.get(room.ID)
+	if before.Current == nil || before.Current.Item.TrackID != on.ID {
+		t.Fatalf("before the restart nothing is on: %+v", before.Current)
+	}
+	f.m.Close()
+
+	// The next server, a while later.
+	g := newFixture(t, nil)
+	g.clock.Advance(f.clock.Now().Sub(g.clock.Now()) + 20*time.Second)
+	if err := g.m.PersistTo(path); err != nil {
+		t.Fatal(err)
+	}
+	after := g.get(room.ID)
+	if after.Name != "meow" || !after.HasPassword || after.Host != "kyle" || len(after.Members) != 2 {
+		t.Fatalf("the room came back as %+v", after)
+	}
+	for _, member := range after.Members {
+		if !member.Away {
+			t.Fatalf("%s came back as here before reconnecting", member.ID)
+		}
+	}
+	if after.Current == nil || after.Current.Item.TrackID != on.ID {
+		t.Fatalf("the song on came back as %+v", after.Current)
+	}
+	// Where it was when the server stopped, not twenty seconds on.
+	if got, want := after.Current.PositionMs, before.Current.PositionMs; got < want-1000 || got > want+1000 {
+		t.Fatalf("the song came back at %dms, want about %dms", got, want)
+	}
+	if len(after.MasterQueue) != 1 || after.MasterQueue[0].TrackID != next.ID {
+		t.Fatalf("the order came back as %+v", after.MasterQueue)
+	}
+	if _, err := g.m.Join(room.ID, guest("sam"), "wrong", ""); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("the password did not come back: %v", err)
+	}
+	// Reconnecting is being here again.
+	g.attach("lain")
+	if lain := memberOf(g.get(room.ID), "lain"); lain == nil || lain.Away {
+		t.Fatalf("lain reconnected and is still away: %+v", lain)
+	}
+}
+
+// A save older than the empty-room window is rooms nobody could have been in.
+func TestRoomsSavedLongAgoAreNotBroughtBack(t *testing.T) {
+	f := newFixture(t, nil)
+	path := filepath.Join(t.TempDir(), "rooms.json")
+	if err := f.m.PersistTo(path); err != nil {
+		t.Fatal(err)
+	}
+	room := f.create("old", ControlsEveryone, "", guest("kyle"))
+	f.m.Close()
+	g := newFixture(t, nil)
+	g.clock.Advance(f.clock.Now().Sub(g.clock.Now()) + 7*time.Hour)
+	if err := g.m.PersistTo(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.Get(room.ID); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("a room saved seven hours ago came back: %v", err)
 	}
 }

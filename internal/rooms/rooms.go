@@ -359,6 +359,12 @@ type Manager struct {
 	store  Store
 	// stop closes the tick loop; nil while the loop is not running.
 	stop chan struct{}
+
+	// savePath is the file the rooms are kept in across a restart (see
+	// PersistTo); empty keeps them in memory only. saveMu keeps two saves
+	// from writing at once.
+	savePath string
+	saveMu   sync.Mutex
 }
 
 // tickEvery is how often the room clocks advance and republish. One second is
@@ -586,12 +592,16 @@ func (m *Manager) Start() {
 func (m *Manager) run(stop <-chan struct{}) {
 	ticker := time.NewTicker(tickEvery)
 	defer ticker.Stop()
+	saving := time.NewTicker(saveEvery)
+	defer saving.Stop()
 	for {
 		select {
 		case <-stop:
 			return
 		case <-ticker.C:
 			m.tick(m.NowMs())
+		case <-saving.C:
+			m.save()
 		}
 	}
 }
@@ -819,8 +829,8 @@ func (m *Manager) finishedLocked(room *room, nowMs int64) bool {
 	return nowMs-current.atMs >= unknownDurationFallbackMs
 }
 
-// Close stops the room clock and the pending leave timers. Room state is in
-// memory; nothing is persisted.
+// Close stops the room clock and the pending leave timers, and saves the
+// rooms when PersistTo named a file for them.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	stop := m.stop
@@ -831,11 +841,12 @@ func (m *Manager) Close() {
 	}
 
 	m.mu.Lock()
-	defer m.unlock()
 	for memberID, entry := range m.leaving {
 		entry.timer.Stop()
 		delete(m.leaving, memberID)
 	}
+	m.unlock()
+	m.save()
 }
 
 // SetClock replaces the clock; it exists for tests that hold time still.

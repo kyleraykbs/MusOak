@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-16 Rooms survive a restart
+- Decision: the room manager saves every open room to
+  `<storageDir>/rooms.json` (mode 0600: it holds room passwords) when it
+  closes and once a minute, and reads them back at startup (`PersistTo`).
+  Restored members are away until their socket reconnects; the song on
+  resumes from where it was when the server stopped. A save older than the
+  empty-room window (6 hours) is not restored. The file is JSON in memory's
+  shape, not tables: rooms are short-lived and have no queries to serve.
+- Why: Kyle: "make it so rooms survive a redeploy". Every musoakd deploy ended
+  every room mid-evening.
+- Reversible: yes
+
 ## 2026-12-11 Rooms end when nobody is in them; away members go after 12 hours
 - Decision: a room with nobody connected in it (`anyoneConnectedLocked`) for
   6 hours (`nobodyHereAfter`) closes, songs or no songs. A member away for 12

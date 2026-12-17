@@ -130,6 +130,11 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	s.auth = auth.New(cfg, db, logger)
 	s.ranking = ranking.New(db, cfg.DefaultProviderOrder, logger)
 	s.rooms = rooms.NewManager(cfg, db, logger)
+	// Rooms outlive a restart: they are read back here and written there as
+	// they change, so a deploy is not everybody's room and queue gone.
+	if err := s.rooms.PersistTo(filepath.Join(cfg.StorageDir, "rooms.json")); err != nil {
+		logger.Warn("rooms: could not bring back the saved rooms", "error", err)
+	}
 	// The server is the room's clock: the manager advances and republishes
 	// every room once a second until the server closes.
 	s.rooms.Start()
