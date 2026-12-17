@@ -2226,35 +2226,36 @@ func TestTheRoomRunsToTheFilesOwnLength(t *testing.T) {
 	}
 }
 
-// A room fades one song into the next: the next starts its crossfade before
-// the one playing ends, so every device and the bot overlap the two. The last
-// song plays to its end, and a song too short to give up that much does too.
+// A room fades one song into the next: the next starts half a crossfade
+// before the one playing ends (its fade-out), so every device and the bot
+// overlap the two. The last song plays to its end, and a song too short to
+// give up that much does too.
 func TestARoomStartsTheNextSongACrossfadeEarly(t *testing.T) {
 	f := newFixture(t, nil)
 	f.m.crossfadeDefault = DefaultCrossfadeMs
 	room := f.create("lounge", ControlsEveryone, "", guest("kyle"))
-	if room.CrossfadeMs != DefaultCrossfadeMs {
-		t.Fatalf("a new room crossfades %dms, want %d", room.CrossfadeMs, DefaultCrossfadeMs)
+	if room.CrossfadeMs != DefaultCrossfadeMs || DefaultCrossfadeMs != 5000 {
+		t.Fatalf("a new room crossfades %dms, want 5000", room.CrossfadeMs)
 	}
 	f.attach("kyle")
-	first, second, short := f.track("first", 200_000), f.track("second", 200_000), f.track("short", 20_000)
+	first, second, short := f.track("first", 200_000), f.track("second", 200_000), f.track("short", 19_000)
 	f.enqueue(room.ID, "kyle", first.ID, second.ID, short.ID)
 	f.advance(time.Second)
-	f.play(192 * time.Second) // 193s in: seven seconds left
+	f.play(196 * time.Second) // 197s in: three seconds left
 	if snap := f.get(room.ID); snap.Current.Item.TrackID != first.ID {
-		t.Fatal("the first song gave way with seven seconds left")
+		t.Fatal("the first song gave way with three seconds left")
 	}
-	f.play(2 * time.Second)
+	f.play(1 * time.Second)
 	if snap := f.get(room.ID); snap.Current.Item.TrackID != second.ID {
-		t.Fatalf("six seconds from its end the room is still on %+v, want the next song fading in", snap.Current.Item)
+		t.Fatalf("2.5s from its end the room is still on %+v, want the next song fading in", snap.Current.Item)
 	}
-	// The next is too short to fade six seconds out of: it plays to its end.
-	f.play(194 * time.Second)
-	f.play(14 * time.Second)
+	// The next is too short to fade out of: it plays to its end.
+	f.play(197500 * time.Millisecond)
+	f.play(5 * time.Second)
 	if snap := f.get(room.ID); snap.Current.Item.TrackID != short.ID {
 		t.Fatalf("expected the short song on, got %+v", snap.Current.Item)
 	}
-	f.play(4 * time.Second) // 19s into a 20s song
+	f.play(13 * time.Second) // 18s into a 19s song
 	if snap := f.get(room.ID); snap.Current == nil || snap.Current.Item.TrackID != short.ID {
 		t.Fatal("the last, short song was cut short")
 	}

@@ -35,12 +35,13 @@ var (
 	ErrInvalidFade    = errors.New("crossfadeMs must be between 0 and 12000")
 )
 
-// How long a room's songs overlap: the next starts this long before the one
-// playing ends, and every device and the bot fade the one into the other over
-// it. Zero is a cut. The room's own setting, so everybody in it fades
-// together.
+// A room's crossfade is how long the next song fades in over. The song
+// playing fades out over half of it - its last few seconds, so its ending is
+// heard - and that is how early the next song starts: 5s is the last 2.5s of
+// one song under the first 5s of the next. Zero is a cut. The room's own
+// setting, so everybody in it fades together.
 const (
-	DefaultCrossfadeMs int64 = 6000
+	DefaultCrossfadeMs int64 = 5000
 	MaxCrossfadeMs     int64 = 12000
 )
 
@@ -829,10 +830,11 @@ func (m *Manager) dropWaitingLocked(room *room, memberID string) {
 	m.publishLocked(room, EventQueueUpdated, queueDataLocked(room, memberID))
 }
 
-// overlapLocked is how long before the song on ends the next one starts: the
-// room's crossfade, when there is a next song to fade into and the song on is
-// long enough to give up that much of its end (a fade over most of a short
-// song is not a fade, it is two songs at once).
+// overlapLocked is how long before the song on ends the next one starts:
+// half the room's crossfade (the song on's fade-out), when there is a next
+// song to fade into and the song on is long enough to give up that much of
+// its end (a fade over most of a short song is not a fade, it is two songs at
+// once).
 func (m *Manager) overlapLocked(room *room) int64 {
 	if room.crossfadeMs <= 0 || len(room.master) == 0 || room.current == nil {
 		return 0
@@ -840,7 +842,7 @@ func (m *Manager) overlapLocked(room *room) int64 {
 	if room.current.durationMs < 4*room.crossfadeMs {
 		return 0
 	}
-	return room.crossfadeMs
+	return room.crossfadeMs / 2
 }
 
 // touchedLocked puts a room's idle clock back because a member did something in
