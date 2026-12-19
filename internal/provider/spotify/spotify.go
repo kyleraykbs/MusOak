@@ -113,8 +113,8 @@ func (p *Provider) Search(ctx context.Context, q string, opts provider.SearchOpt
 	if limit <= 0 {
 		limit = defaultSearchLimit
 	}
-	if limit > 50 {
-		limit = 50 // Spotify's own cap for this endpoint
+	if limit > searchCap {
+		limit = searchCap
 	}
 
 	token, err := p.accessToken(ctx)
@@ -310,6 +310,10 @@ func (p *Provider) Playlist(ctx context.Context, providerPlaylistID string) (*pr
 		Tracks      struct {
 			Total int `json:"total"`
 		} `json:"tracks"`
+		// What the API calls the playlist's songs since 2026; "tracks" before.
+		Items struct {
+			Total int `json:"total"`
+		} `json:"items"`
 		Owner struct {
 			DisplayName string `json:"display_name"`
 		} `json:"owner"`
@@ -318,21 +322,25 @@ func (p *Provider) Playlist(ctx context.Context, providerPlaylistID string) (*pr
 		return nil, err
 	}
 
+	type playlistTrack struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		DurationMs int64  `json:"duration_ms"`
+		Album      struct {
+			Name   string         `json:"name"`
+			Images []spotifyImage `json:"images"`
+		} `json:"album"`
+		Artists []struct {
+			Name string `json:"name"`
+		} `json:"artists"`
+	}
+	// An entry names its song "item" since 2026 ("track" before); both are
+	// read, so either answer imports.
 	type playlistPage struct {
 		Next  string `json:"next"`
 		Items []struct {
-			Track struct {
-				ID         string `json:"id"`
-				Name       string `json:"name"`
-				DurationMs int64  `json:"duration_ms"`
-				Album      struct {
-					Name   string         `json:"name"`
-					Images []spotifyImage `json:"images"`
-				} `json:"album"`
-				Artists []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-			} `json:"track"`
+			Item  playlistTrack `json:"item"`
+			Track playlistTrack `json:"track"`
 		} `json:"items"`
 	}
 	// A page is a hundred songs at most, and a playlist is often more: every
@@ -341,7 +349,9 @@ func (p *Provider) Playlist(ctx context.Context, providerPlaylistID string) (*pr
 	var page playlistPage
 	for offset, pages := 0, 0; pages < maxPages; pages++ {
 		var next playlistPage
-		path := "/playlists/" + url.PathEscape(providerPlaylistID) + "/tracks?limit=100&offset=" + strconv.Itoa(offset)
+		// "/tracks" is forbidden to new apps since 2026; "/items" is the
+		// same list.
+		path := "/playlists/" + url.PathEscape(providerPlaylistID) + "/items?limit=100&offset=" + strconv.Itoa(offset)
 		if err := p.get(ctx, path, &next); err != nil {
 			return nil, err
 		}
@@ -358,13 +368,16 @@ func (p *Provider) Playlist(ctx context.Context, providerPlaylistID string) (*pr
 			Title:              playlist.Name,
 			Owner:              playlist.Owner.DisplayName,
 			Description:        playlist.Description,
-			TrackCount:         playlist.Tracks.Total,
+			TrackCount:         max(playlist.Tracks.Total, playlist.Items.Total),
 			ArtworkURL:         bestImage(playlist.Images),
 		},
 		Tracks: make([]provider.Track, 0, len(page.Items)),
 	}
 	for _, entry := range page.Items {
-		item := entry.Track
+		item := entry.Item
+		if item.ID == "" {
+			item = entry.Track
+		}
 		if item.ID == "" {
 			continue // a local file or a removed track
 		}
@@ -468,11 +481,12 @@ func (p *Provider) ArtistAlbums(ctx context.Context, providerArtistID string) ([
 		Next  string         `json:"next"`
 		Items []spotifyAlbum `json:"items"`
 	}
-	// An artist with more than fifty records and singles has more pages.
+	// Ten records a page is what the API allows a new app since 2026; an
+	// artist with more has more pages.
 	var items []spotifyAlbum
 	for offset, pages := 0, 0; pages < maxPages; pages++ {
 		var next discographyPage
-		path := "/artists/" + url.PathEscape(providerArtistID) + "/albums?include_groups=album,single&limit=50&offset=" + strconv.Itoa(offset)
+		path := "/artists/" + url.PathEscape(providerArtistID) + "/albums?include_groups=album,single&limit=10&offset=" + strconv.Itoa(offset)
 		if err := p.get(ctx, path, &next); err != nil {
 			return nil, err
 		}
@@ -626,13 +640,18 @@ func yearOf(releaseDate string) string {
 	return ""
 }
 
+// searchCap is the most results one search may ask Spotify for: ten for an
+// app made since its February 2026 rules (eleven answers 400 "Invalid
+// limit"); fifty before.
+const searchCap = 10
+
 // searchInto runs a Spotify search of one type and decodes it.
 func (p *Provider) searchInto(ctx context.Context, q, kind string, limit int, out any) error {
 	if limit <= 0 {
 		limit = defaultSearchLimit
 	}
-	if limit > 50 {
-		limit = 50
+	if limit > searchCap {
+		limit = searchCap
 	}
 	endpoint := "/search?" + url.Values{
 		"q":     {q},

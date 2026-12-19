@@ -214,8 +214,9 @@ func TestSearchLimitIsClampedToSpotifyCap(t *testing.T) {
 	if _, err := p.Search(context.Background(), "query", provider.SearchOpts{Limit: 500}); err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if seen != "50" {
-		t.Errorf("limit = %q, want 50", seen)
+	// Ten is the most a search may ask for since Spotify's 2026 rules.
+	if seen != "10" {
+		t.Errorf("limit = %q, want 10", seen)
 	}
 }
 
@@ -384,15 +385,21 @@ func TestPlaylistReadsEveryPage(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
-		if !strings.HasSuffix(r.URL.Path, "/tracks") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "abc", "name": "Long", "tracks": map[string]any{"total": total}})
+		if !strings.HasSuffix(r.URL.Path, "/items") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "abc", "name": "Long", "items": map[string]any{"total": total}})
 			return
 		}
 		offset := 0
 		fmt.Sscan(r.URL.Query().Get("offset"), &offset)
 		items := []any{}
 		for i := offset; i < total && i < offset+100; i++ {
-			items = append(items, map[string]any{"track": map[string]any{"id": fmt.Sprint("t", i), "name": fmt.Sprint("Song ", i)}})
+			// The API's name for an entry's song since 2026 is "item"; the
+			// second page answers the old way, and both are read.
+			key := "item"
+			if offset > 0 {
+				key = "track"
+			}
+			items = append(items, map[string]any{key: map[string]any{"id": fmt.Sprint("t", i), "name": fmt.Sprint("Song ", i)}})
 		}
 		next := ""
 		if offset+100 < total {
@@ -412,7 +419,7 @@ func TestPlaylistReadsEveryPage(t *testing.T) {
 		t.Fatalf("tracks = %d, want %d", len(detail.Tracks), total)
 	}
 	for _, path := range paths {
-		if path != "/playlists/abc" && path != "/playlists/abc/tracks" {
+		if path != "/playlists/abc" && path != "/playlists/abc/items" {
 			t.Errorf("asked for %q: the pasted link was not read as its id", path)
 		}
 	}

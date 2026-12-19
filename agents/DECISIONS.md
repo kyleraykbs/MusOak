@@ -1,5 +1,16 @@
 # Decisions
 
+## 2026-12-19 Spotify under its 2026 rules for new apps
+- Decision: a search asks Spotify for at most 10 results (`searchCap`; 11
+  answers 400 "Invalid limit"); an artist's records are read 10 a page; a
+  playlist's songs come from `/playlists/{id}/items` (`/tracks` answers 403),
+  whose entries name their song `item` (`track` is still read); Spotify does
+  not offer radios (recommendations 404, related artists and top tracks 403).
+  Albums, their tracks, a track and an artist answer as before.
+- Why: Kyle's app, made 2026-12-19 in development mode, hit "Invalid limit" on
+  every search. Each endpoint was tried with that app from amanita.
+- Reversible: yes; a Business-access app may allow more.
+
 ## 2026-12-17 A station from the artist keeps only the songs most like the seed
 - Decision: a radio part built from the seed's artist rather than the song -
   Deezer always (`Caps.RadioFromArtist`), ListenBrainz when it falls back - is
