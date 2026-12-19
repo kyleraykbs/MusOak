@@ -109,23 +109,44 @@ func (p *Provider) Download(ctx context.Context, providerTrackID, destPath strin
 
 // Search implements provider.Provider.
 func (p *Provider) Search(ctx context.Context, q string, opts provider.SearchOpts) ([]provider.Track, error) {
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = defaultSearchLimit
+	want := opts.Limit
+	if want <= 0 {
+		want = defaultSearchLimit
 	}
-	if limit > searchCap {
-		limit = searchCap
+	if want > maxSearchResults {
+		want = maxSearchResults
 	}
+	// Ten a page is all a new app may ask for: more is more pages, stopping
+	// at a short one.
+	var out []provider.Track
+	for offset := 0; len(out) < want; offset += searchCap {
+		page, err := p.searchPage(ctx, q, min(searchCap, want-len(out)), offset)
+		if err != nil {
+			if len(out) > 0 {
+				break
+			}
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < min(searchCap, want-len(out)+len(page)) {
+			break
+		}
+	}
+	return out, nil
+}
 
+// searchPage is one page of a song search.
+func (p *Provider) searchPage(ctx context.Context, q string, limit, offset int) ([]provider.Track, error) {
 	token, err := p.accessToken(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	endpoint := p.apiBase + "/search?" + url.Values{
-		"q":     {q},
-		"type":  {"track"},
-		"limit": {strconv.Itoa(limit)},
+		"q":      {q},
+		"type":   {"track"},
+		"limit":  {strconv.Itoa(limit)},
+		"offset": {strconv.Itoa(offset)},
 	}.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -582,6 +603,9 @@ func yearOf(releaseDate string) string {
 // app made since its February 2026 rules (eleven answers 400 "Invalid
 // limit"); fifty before.
 const searchCap = 10
+
+// maxSearchResults is the most songs one search gathers, a page at a time.
+const maxSearchResults = 30
 
 // searchInto runs a Spotify search of one type and decodes it.
 func (p *Provider) searchInto(ctx context.Context, q, kind string, limit int, out any) error {

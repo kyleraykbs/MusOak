@@ -649,8 +649,10 @@ func (m *Matcher) matchRest(ctx context.Context, trackID uuid.UUID) {
 			return
 		}
 		// A platform that already has a rendition of this song has nothing to
-		// add, and one that cannot hand a file over has nothing to play from.
-		if known[p.Name()] || !p.Capabilities().Download {
+		// add. One that cannot hand a file over still has the song's details
+		// - an ISRC, its album, its artwork - when it searches (Spotify):
+		// those are what match the song elsewhere, so it is asked too.
+		if known[p.Name()] || !(p.Capabilities().Download || p.Capabilities().Search) {
 			continue
 		}
 		best, score, _ := m.searchFor(ctx, p, want, query, trackID)

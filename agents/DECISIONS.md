@@ -8,10 +8,14 @@
   every song found before it was first seen that has no rendition from it and
   was not asked before (`Matcher.ScanProvider`, strict match only), one song
   every 2 seconds, and records each as asked. The background match a new song
-  gets still skips platforms that cannot download (2026-11 decision).
+  gets now asks platforms that only search too (Spotify): their rendition is
+  the song's ISRC and details, which is what matches it elsewhere (reverses
+  the 2026-11 "skip platforms that cannot download"). A Spotify song search
+  gathers up to 30 songs, 10 a page.
 - Why: Kyle: "whenever there is a new source available that wasn't originally
   available when that song was found it scans that source for that song" -
-  Spotify, enabled 2026-12-19, had never been asked about the library.
+  Spotify, enabled 2026-12-19, had never been asked about the library - and
+  "make the spotify as fully featured as possible".
 - Reversible: yes
 
 ## 2026-12-19 Spotify under its 2026 rules for new apps

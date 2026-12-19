@@ -719,28 +719,27 @@ func TestAttachMatchesTheOtherPlatformsInTheBackground(t *testing.T) {
 	}
 }
 
-// The background pass is not a reason to search platforms that cannot hand a
-// file over: they add a row nobody can play.
-func TestBackgroundMatchSkipsPlatformsThatCannotDownload(t *testing.T) {
+// The background pass asks a platform that cannot hand a file over too, when
+// it searches: Spotify's rendition is the song's ISRC and details, which is
+// what matches it elsewhere. One that cannot search is not asked.
+func TestBackgroundMatchAsksPlatformsThatOnlySearch(t *testing.T) {
 	yt := &fakeProvider{name: "ytmusic", caps: provider.Caps{Search: true, Download: true}}
 	sp := &fakeProvider{name: "spotify", caps: provider.Caps{Search: true, Download: false}}
-	m, db := newTestMatcher(t, yt, sp)
+	radioOnly := &fakeProvider{name: "deezer", caps: provider.Caps{Radio: true}}
+	m, _ := newTestMatcher(t, yt, sp, radioOnly)
 	ctx := context.Background()
 
-	track, _, err := m.Attach(ctx, "ytmusic", ytHit("Song", "Artist", "Album", 180_000))
-	if err != nil {
+	if _, _, err := m.Attach(ctx, "ytmusic", ytHit("Song", "Artist", "Album", 180_000)); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
-
-	if sp.searchCount() != 0 {
-		t.Errorf("a platform that cannot download was searched %d times", sp.searchCount())
+	deadline := time.Now().Add(2 * time.Second)
+	for sp.searchCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	variants, err := db.VariantsForTrack(ctx, track.ID)
-	if err != nil {
-		t.Fatal(err)
+	if sp.searchCount() == 0 {
+		t.Error("a platform that only searches was not asked")
 	}
-	if len(variants) != 1 {
-		t.Errorf("variants = %d, want only the one that was attached", len(variants))
+	if radioOnly.searchCount() != 0 {
+		t.Error("a platform that cannot search was searched")
 	}
 }

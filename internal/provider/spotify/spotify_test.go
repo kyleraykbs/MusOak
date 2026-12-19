@@ -214,7 +214,8 @@ func TestSearchLimitIsClampedToSpotifyCap(t *testing.T) {
 	if _, err := p.Search(context.Background(), "query", provider.SearchOpts{Limit: 500}); err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	// Ten is the most a search may ask for since Spotify's 2026 rules.
+	// Ten is the most a search may ask for since Spotify's 2026 rules; more
+	// songs are more pages (this server answers none, so one page is asked).
 	if seen != "10" {
 		t.Errorf("limit = %q, want 10", seen)
 	}
