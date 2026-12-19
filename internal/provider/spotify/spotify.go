@@ -82,8 +82,11 @@ func (p *Provider) Capabilities() provider.Caps {
 		Download:      false,
 		SearchAlbums:  configured,
 		SearchArtists: configured,
-		Radio:         configured,
-		Playlists:     true,
+		// Spotify closed recommendations, related artists and top tracks to
+		// new apps (checked 2026-12-19: 404 and 403 with a fresh app), so a
+		// Spotify station can only fail: it is not offered.
+		Radio:     false,
+		Playlists: true,
 	}
 }
 
