@@ -669,6 +669,63 @@ func (m *Matcher) matchRest(ctx context.Context, trackID uuid.UUID) {
 	}
 }
 
+// ScanProvider looks for a song on one platform and attaches what it finds,
+// reporting whether it did. It is the library sweep's question to a platform
+// that came after the song: a song found before Spotify was here has never
+// been asked about there. A platform that cannot search, or one that already
+// has a rendition of the song, has nothing to add.
+func (m *Matcher) ScanProvider(ctx context.Context, trackID uuid.UUID, providerName string) (bool, error) {
+	p, ok := m.providers.Get(providerName)
+	if !ok {
+		return false, ErrUnknownProvider
+	}
+	if !p.Capabilities().Search {
+		return false, nil
+	}
+	track, err := m.db.Track(ctx, trackID)
+	if err != nil {
+		return false, err
+	}
+	variants, err := m.db.VariantsForTrack(ctx, trackID)
+	if err != nil {
+		return false, err
+	}
+	artists, err := m.db.TrackArtists(ctx, trackID)
+	if err != nil {
+		return false, err
+	}
+	albums, err := m.db.TrackAlbums(ctx, trackID)
+	if err != nil {
+		return false, err
+	}
+	want := Candidate{Title: track.Title, Artists: artistNames(artists), DurationMs: track.DurationMs}
+	if len(albums) > 0 {
+		want.Album = albums[0].Title
+	}
+	for _, variant := range variants {
+		if variant.Provider == providerName {
+			return false, nil
+		}
+		if want.ISRC == "" && variant.ISRC != "" {
+			want.ISRC = variant.ISRC
+		}
+	}
+	query := strings.TrimSpace(track.Title + " " + strings.Join(want.Artists, " "))
+	if query == "" {
+		return false, nil
+	}
+	best, score, _ := m.searchFor(ctx, p, want, query, trackID)
+	if best == nil || score < m.threshold {
+		return false, nil
+	}
+	if _, _, err := m.attachToTrack(ctx, trackID, providerName, *best); err != nil {
+		return false, err
+	}
+	m.logger.Info("found a song on a platform that came after it",
+		"track", trackID, "provider", providerName, "match_score", score)
+	return true, nil
+}
+
 // searchFor asks one provider for a recording and returns its best candidate,
 // with the title alone as the second half of the search.
 //

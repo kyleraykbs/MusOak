@@ -1,5 +1,19 @@
 # Decisions
 
+## 2026-12-19 A platform that comes later is asked about the songs found before it
+- Decision: the store keeps when each platform was first seen here
+  (`providers_seen`; ytmusic and youtube from the start) and which songs have
+  been looked for on which platform (`provider_scans`). A library sweep, a
+  minute after start and every 6 hours, asks each searching platform about
+  every song found before it was first seen that has no rendition from it and
+  was not asked before (`Matcher.ScanProvider`, strict match only), one song
+  every 2 seconds, and records each as asked. The background match a new song
+  gets still skips platforms that cannot download (2026-11 decision).
+- Why: Kyle: "whenever there is a new source available that wasn't originally
+  available when that song was found it scans that source for that song" -
+  Spotify, enabled 2026-12-19, had never been asked about the library.
+- Reversible: yes
+
 ## 2026-12-19 Spotify under its 2026 rules for new apps
 - Decision: a search asks Spotify for at most 10 results (`searchCap`; 11
   answers 400 "Invalid limit"); an artist's records are read 10 a page; a

@@ -164,6 +164,8 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	s.archives = newJobRegistry(archiveTTL, func(archive *playlistArchive) time.Time { return archive.ended })
 
 	s.startPrefetch()
+	// Songs found before a platform was here are looked for on it.
+	s.startLibraryScan()
 
 	s.registerProviders()
 	// The ranking order must cover every enabled provider, even one the
