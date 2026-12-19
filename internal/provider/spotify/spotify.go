@@ -518,68 +518,6 @@ func (p *Provider) ArtistAlbums(ctx context.Context, providerArtistID string) ([
 	return albums, nil
 }
 
-// Radio implements provider.RadioProvider through Spotify's recommendations.
-//
-// Spotify deprecated /recommendations for applications created after November
-// 2024; when the endpoint is gone the error says so, and the caller's other
-// providers still fill the station.
-func (p *Provider) Radio(ctx context.Context, seed provider.Track, limit int) ([]provider.Track, error) {
-	if seed.ProviderTrackID == "" {
-		return nil, fmt.Errorf("spotify radio: the seed has no spotify rendition")
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-
-	var page struct {
-		Tracks []struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			DurationMs int64  `json:"duration_ms"`
-			Artists    []struct {
-				Name string `json:"name"`
-			} `json:"artists"`
-			Album struct {
-				Name   string         `json:"name"`
-				Images []spotifyImage `json:"images"`
-			} `json:"album"`
-			ExternalIDs struct {
-				ISRC string `json:"isrc"`
-			} `json:"external_ids"`
-		} `json:"tracks"`
-	}
-	path := "/recommendations?limit=" + strconv.Itoa(limit) + "&seed_tracks=" + url.QueryEscape(seed.ProviderTrackID)
-	if err := p.get(ctx, path, &page); err != nil {
-		return nil, fmt.Errorf("%w: %w", errRadioGone, err)
-	}
-
-	tracks := make([]provider.Track, 0, len(page.Tracks))
-	for _, item := range page.Tracks {
-		if item.ID == "" {
-			continue
-		}
-		artists := make([]string, 0, len(item.Artists))
-		for _, artist := range item.Artists {
-			if artist.Name != "" {
-				artists = append(artists, artist.Name)
-			}
-		}
-		tracks = append(tracks, provider.Track{
-			ProviderTrackID: item.ID,
-			Title:           item.Name,
-			Artists:         artists,
-			Album:           item.Album.Name,
-			DurationMs:      item.DurationMs,
-			ISRC:            strings.ToUpper(strings.TrimSpace(item.ExternalIDs.ISRC)),
-			ArtworkURL:      bestImage(item.Album.Images),
-		})
-	}
-	return tracks, nil
-}
-
 // spotifyImage is one cover size.
 type spotifyImage struct {
 	URL    string `json:"url"`
@@ -714,10 +652,6 @@ func spotifyID(raw string) string {
 	}
 	return id
 }
-
-// errRadioGone marks Spotify's removed recommendation endpoint, so the message
-// explains itself instead of looking like a generic failure.
-var errRadioGone = errors.New("spotify radio is unavailable (Spotify removed the recommendations endpoint)")
 
 // accessToken returns a cached client-credentials token, fetching a new one
 // when it is missing or about to expire.

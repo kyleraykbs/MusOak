@@ -4,8 +4,14 @@
 - Decision: a search asks Spotify for at most 10 results (`searchCap`; 11
   answers 400 "Invalid limit"); an artist's records are read 10 a page; a
   playlist's songs come from `/playlists/{id}/items` (`/tracks` answers 403),
-  whose entries name their song `item` (`track` is still read); Spotify does
-  not offer radios (recommendations 404, related artists and top tracks 403).
+  whose entries name their song `item` (`track` is still read).
+  Recommendations (404), related artists and top tracks (403) are closed, so a
+  Spotify station (`radio.go`) is grown from listeners' playlists: playlists
+  found by the seed's title and artist and "songs like" it (not Spotify's own,
+  closed; not the artist alone, which finds fan lists), kept when the seed is
+  in their first hundred songs, and each other song scored by
+  (1 - the list's share of the seed artist)^2 / log2(2 + list length), summed;
+  one song under several ids counts once. About 5s and ~50 requests a station.
   Albums, their tracks, a track and an artist answer as before.
 - Why: Kyle's app, made 2026-12-19 in development mode, hit "Invalid limit" on
   every search. Each endpoint was tried with that app from amanita.
