@@ -690,3 +690,29 @@ var (
 	// ErrNotSearchableByArtist means the provider cannot browse artists.
 	ErrNotSearchableByArtist = errors.New("provider cannot browse artists")
 )
+
+// backgroundKey marks a context as work nobody is waiting on.
+type backgroundKey struct{}
+
+// Background marks ctx as work nobody is waiting on - a library sweep, the
+// look for a song's other platforms - so a platform that rations its requests
+// can keep its allowance for what people ask for.
+func Background(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
+// IsBackground reports whether ctx is work nobody is waiting on.
+func IsBackground(ctx context.Context) bool {
+	background, _ := ctx.Value(backgroundKey{}).(bool)
+	return background
+}
+
+// ErrRateLimited is a platform refusing requests for now, by its own limits.
+var ErrRateLimited = errors.New("rate limited")
+
+// Throttled is a platform that can say it is not to be asked for now: it has
+// said to wait, or (background) the allowance kept for background work is
+// spent.
+type Throttled interface {
+	Throttled(background bool) bool
+}

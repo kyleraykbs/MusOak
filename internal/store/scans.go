@@ -90,3 +90,13 @@ ON CONFLICT(track_id, provider) DO UPDATE SET scanned_at = excluded.scanned_at`,
 	}
 	return mapErr(err)
 }
+
+// requeueSpotifyScans puts back the songs marked as asked of Spotify while it
+// was refusing every request (2026-12-19): most were never asked at all.
+// Those it did answer without a match are asked once more, which is cheap.
+func requeueSpotifyScans(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+DELETE FROM provider_scans WHERE provider = 'spotify'
+  AND track_id NOT IN (SELECT track_id FROM variants WHERE provider = 'spotify')`)
+	return err
+}

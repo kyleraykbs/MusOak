@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-19 Spotify's allowance is kept, mostly for people
+- Decision: every Spotify request passes `allow`: none is sent before the
+  Retry-After of its last 429, and work marked `provider.Background` (the
+  library sweep, a new song's background match) may make 300 a day. The sweep
+  stops for the round when Spotify is throttled for it, waits 5s between
+  songs, and records a song as asked only when it was. Songs marked as asked
+  while Spotify refused (migration 37) are asked again.
+- Why: the sweep spent the new app's daily allowance in minutes - Spotify
+  answered 429 with Retry-After 81644 (22.7 h) - and kept asking (884 refused
+  requests in half an hour), so Kyle's own search was refused.
+- Reversible: yes
+
 ## 2026-12-19 A platform that comes later is asked about the songs found before it
 - Decision: the store keeps when each platform was first seen here
   (`providers_seen`; ytmusic and youtube from the start) and which songs have

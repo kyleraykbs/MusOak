@@ -589,6 +589,7 @@ var migrations = []migration{
 	{version: 34, name: "gate passes", apply: addGatePasses},
 	{version: 35, name: "account preferences", apply: addPrefs},
 	{version: 36, name: "provider scans", apply: addScans},
+	{version: 37, name: "requeue refused spotify scans", apply: requeueSpotifyScans},
 }
 
 // addFavouriteChoices separates a rating from being a favourite: a rated song

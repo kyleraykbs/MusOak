@@ -49,6 +49,69 @@ type Provider struct {
 	mu        sync.Mutex
 	token     string
 	expiresAt time.Time
+
+	// limitedUntil is when Spotify said it may be asked again (its
+	// Retry-After); nothing is sent before then. A new app's allowance is a
+	// day's worth, and spending it on background work left searches refused
+	// for 22 hours.
+	limitedUntil time.Time
+	// backgroundDay and backgroundUsed count today's background requests
+	// against backgroundBudget.
+	backgroundDay  string
+	backgroundUsed int
+}
+
+// backgroundBudget is how many requests a day background work - the library
+// sweep, the look for a new song's details - may make, so what people ask for
+// always has the rest of Spotify's allowance.
+const backgroundBudget = 300
+
+// allow says whether a request may go now, and counts it when it is
+// background work.
+func (p *Provider) allow(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if now.Before(p.limitedUntil) {
+		return fmt.Errorf("%w: Spotify's request limit is used up until %s",
+			provider.ErrRateLimited, p.limitedUntil.Local().Format("Mon 15:04"))
+	}
+	if provider.IsBackground(ctx) {
+		day := now.Format("2006-01-02")
+		if day != p.backgroundDay {
+			p.backgroundDay, p.backgroundUsed = day, 0
+		}
+		if p.backgroundUsed >= backgroundBudget {
+			return fmt.Errorf("%w: today's background allowance for Spotify is spent", provider.ErrRateLimited)
+		}
+		p.backgroundUsed++
+	}
+	return nil
+}
+
+// noteLimited records Spotify's own wait from a 429 answer.
+func (p *Provider) noteLimited(resp *http.Response) {
+	wait := time.Minute
+	if seconds, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && seconds > 0 {
+		wait = time.Duration(seconds) * time.Second
+	}
+	p.mu.Lock()
+	if until := time.Now().Add(wait); until.After(p.limitedUntil) {
+		p.limitedUntil = until
+	}
+	p.mu.Unlock()
+	p.logger.Warn("spotify: its request limit is reached; asking nothing until it says", "for", wait.Round(time.Minute).String())
+}
+
+// Throttled implements provider.Throttled.
+func (p *Provider) Throttled(background bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if now.Before(p.limitedUntil) {
+		return true
+	}
+	return background && p.backgroundDay == now.Format("2006-01-02") && p.backgroundUsed >= backgroundBudget
 }
 
 // New returns the provider. Empty credentials are allowed at construction so
@@ -137,6 +200,9 @@ func (p *Provider) Search(ctx context.Context, q string, opts provider.SearchOpt
 
 // searchPage is one page of a song search.
 func (p *Provider) searchPage(ctx context.Context, q string, limit, offset int) ([]provider.Track, error) {
+	if err := p.allow(ctx); err != nil {
+		return nil, err
+	}
 	token, err := p.accessToken(ctx)
 	if err != nil {
 		return nil, err
@@ -162,6 +228,10 @@ func (p *Provider) searchPage(ctx context.Context, q string, limit, offset int) 
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.noteLimited(resp)
+		return nil, fmt.Errorf("%w: Spotify asked to wait", provider.ErrRateLimited)
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return nil, fmt.Errorf("spotify search: %s: %s", resp.Status, strings.TrimSpace(string(body)))
@@ -625,6 +695,9 @@ func (p *Provider) searchInto(ctx context.Context, q, kind string, limit int, ou
 
 // get performs an authenticated GET against the Web API.
 func (p *Provider) get(ctx context.Context, path string, out any) error {
+	if err := p.allow(ctx); err != nil {
+		return err
+	}
 	token, err := p.accessToken(ctx)
 	if err != nil {
 		return err
@@ -642,6 +715,10 @@ func (p *Provider) get(ctx context.Context, path string, out any) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.noteLimited(resp)
+		return fmt.Errorf("%w: Spotify asked to wait", provider.ErrRateLimited)
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return fmt.Errorf("spotify %s: %s: %s", path, resp.Status, strings.TrimSpace(string(body)))

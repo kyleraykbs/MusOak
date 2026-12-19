@@ -596,7 +596,9 @@ func (m *Matcher) matchTheRest(ctx context.Context, trackID uuid.UUID) {
 	go func() {
 		// The request that attached this song is answered the moment it
 		// returns, so its cancellation must not reach this work.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), BackgroundMatchTimeout)
+		// Nobody is waiting on it: a platform that rations its requests keeps
+		// its allowance for what people ask for.
+		ctx, cancel := context.WithTimeout(provider.Background(context.WithoutCancel(ctx)), BackgroundMatchTimeout)
 		defer cancel()
 		select {
 		case m.background <- struct{}{}:
